@@ -54,8 +54,9 @@ public class ToolBehaviourTests
 
     /// <summary>
     /// The project the three coverage fixtures came from: public, anonymously readable, and outside
-    /// this organization on purpose — <c>quartznet</c> publishes no coverage report, so none of the
-    /// coverage-bearing shapes can be captured from it. See <c>Fixtures/MANIFEST.md</c>.
+    /// this organization on purpose — <c>quartznet</c> published no coverage report when they were
+    /// captured (2026-08-22), so none of the coverage-bearing shapes could be captured from it. See
+    /// <c>Fixtures/MANIFEST.md</c>.
     /// </summary>
     private const string CoverageProject = "apache_creadur-rat";
 
@@ -66,6 +67,24 @@ public class ToolBehaviourTests
     /// <summary>A file whose lines 40–54 are measured and have nothing wrong with them.</summary>
     private const string CleanCoverageFile =
         "apache-rat-core/src/main/java/org/apache/rat/annotation/ApacheV2LicenseAppender.java";
+
+    /// <summary>
+    /// A measured file of 1,111 lines whose first sixty are its license header and imports: lines
+    /// 1–2000 carry 17 uncovered and 7 partially covered lines, lines 1–60 not one <c>lineHits</c>
+    /// (live, 2026-11-28).
+    /// </summary>
+    private const string HeaderCoverageFile =
+        "apache-rat-core/src/main/java/org/apache/rat/ReportConfiguration.java";
+
+    /// <summary>
+    /// A Maven-style <c>group:artifact</c> project key, whose own colon is not where a component
+    /// key's path starts. A real SonarQube Cloud project in the <c>apache</c> organization
+    /// (<c>components/search</c>, 2026-11-28).
+    /// </summary>
+    private const string MavenProject = "org.apache.jackrabbit:jackrabbit-oak";
+
+    /// <summary>A file of <see cref="MavenProject"/>, by its project-relative path.</summary>
+    private const string MavenFile = "oak-core/src/main/java/org/apache/jackrabbit/oak/Oak.java";
 
     private static readonly string[] Ncloc = ["ncloc"];
     private static readonly string[] NclocAndRating = ["ncloc", "sqale_rating", "new_coverage"];
@@ -1330,6 +1349,50 @@ public class ToolBehaviourTests
         Assert.That(Names(handler), Does.Not.Contain("files"));
     }
 
+    /// <summary>
+    /// C12 with a project key that has a colon of its own: the path is what follows the whole
+    /// project key, not what follows the first colon, which here would send
+    /// <c>jackrabbit-oak:oak-core/…</c> and match nothing, silently.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    [TestCase("oak-core\\src\\main\\java\\org\\apache\\jackrabbit\\oak\\Oak.java")]
+    public async Task AProjectKeyWithAColonIsStrippedWholeFromTheFileFilter(string component)
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: component,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "projectKey"), Is.EqualTo(MavenProject));
+        Assert.That(Query(handler, "files"), Is.EqualTo(MavenFile));
+    }
+
+    /// <summary>
+    /// A <c>group:artifact</c> project key is the whole project too, so it is no file filter either —
+    /// cut at its first colon, it would be sent as the file <c>jackrabbit-oak</c>.
+    /// </summary>
+    [Test]
+    public async Task AProjectKeyWithAColonIsNeverSentAsAFileFilter()
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Names(handler), Does.Not.Contain("files"));
+    }
+
     [Test]
     public async Task HotspotSearchReportsTheAssigneeAsTheUuidItActuallyIs()
     {
@@ -1806,8 +1869,8 @@ public class ToolBehaviourTests
     /// An empty ranking is a statement about the metric that was ranked by, and about nothing else.
     /// </summary>
     /// <remarks>
-    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> — a
-    /// project that publishes none — answered zero components and <c>missingMetrics</c>
+    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> on
+    /// 2026-08-22, when that project published none, answered zero components and <c>missingMetrics</c>
     /// <c>["coverage","ncloc"]</c>, while that project's <c>ncloc</c> is 120,338.
     /// <c>metricSortFilter=withMeasuresOnly</c> had removed every row before any metric could appear
     /// on one, so the diff was reporting the absence of rows as the absence of measurement.
@@ -2218,6 +2281,53 @@ public class ToolBehaviourTests
 
         Assert.That(result.UncoveredLines, Is.Empty);
         Assert.That(result.Note!, Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("No line in this range").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A window with no coverage data says something about the file only when the window is the whole
+    /// file; any other window says it about the range.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The header case is the live one: lines 1–60 of <see cref="HeaderCoverageFile"/> answered sixty
+    /// lines and not one <c>lineHits</c>, and the note used to tell the caller that the file was never
+    /// measured and the analysis should publish a coverage report, about a file with 17 uncovered
+    /// lines further down.
+    /// </para>
+    /// <para>
+    /// <c>sources/lines</c> stops at the file's last line (verified 2026-11-28: lines 1–2000 of that
+    /// file answered 1,111), so an answer that reaches <c>to</c> may have more file after it, and a
+    /// window that starts after line 1 has file before it. The tail case is the second: it ends early,
+    /// but it does not start at the top.
+    /// </para>
+    /// </remarks>
+    [TestCase(1, 60, 60)]
+    [TestCase(1100, 1200, 1111)]
+    public async Task AWindowWithNoCoverageDataInsideAFileIsReportedAsTheRangeNotTheFile(int from, int to, int last)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(LinesWithoutCoverage(from, last));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HeaderCoverageFile,
+            projectKey: CoverageProject,
+            from: from,
+            to: to,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.UncoveredLines, Is.Empty);
+        Assert.That(result.Note!, !Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("no coverage data for this file").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("No line in this range has coverage data").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("no executable line").Using(StringComparison.Ordinal));
+        Assert.That(
+            result.Note!,
+            Contains.Substring("getComponentMeasures with metricKeys [\"coverage\"] on this file").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2313,6 +2423,45 @@ public class ToolBehaviourTests
             result.Note,
             Contains.Substring("no line in this range is uncovered or partially covered").Using(StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// The path a coverage result reports is the component key less its whole project key: cut at
+    /// the first colon, a <c>group:artifact</c> project's file came back as
+    /// <c>jackrabbit-oak:oak-core/…</c>.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    public async Task FileCoverageReportsThePathPastAProjectKeyWithAColon(string component)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.SourceLinesWithCoverage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            component,
+            projectKey: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "key"), Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Component, Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Path, Is.EqualTo(MavenFile));
+    }
+
+    /// <summary>
+    /// A <c>sources/lines</c> answer for lines <paramref name="first"/> to <paramref name="last"/> with
+    /// no coverage fields, which is what a license header looks like inside a measured file.
+    /// </summary>
+    private static string LinesWithoutCoverage(int first, int last) =>
+        "{\"sources\":[" +
+        string.Join(
+            ",",
+            Enumerable.Range(first, last - first + 1).Select(line => string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{{\"line\":{line},\"code\":\"<span>// line {line}</span>\"}}"))) +
+        "]}";
 
     [Test]
     public async Task ARangeWiderThanTheServerCapIsRefusedWithoutCallingTheApi()

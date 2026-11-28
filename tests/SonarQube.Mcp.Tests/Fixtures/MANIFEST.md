@@ -38,7 +38,7 @@ it, and a personal email address does not need a second home in a public reposit
 | `components-tree-leaves.json` | `GET api/components/tree?component=quartznet_quartznet&strategy=leaves&qualifiers=FIL,UTS&ps=3&p=1` | Nested paging only; `baseComponent` carries `tags` and `visibility` that the file-level entries do not. |
 | `project-branches-list.json` | `GET api/project_branches/list?project=quartznet_quartznet` | Not paginated. The main branch's `status` has the three issue counts and **no** `qualityGateStatus`. |
 | `project-pull-requests-list.json` | `GET api/project_pull_requests/list?project=quartznet_quartznet` | **Trimmed.** The endpoint takes no paging parameter and returned all 116 analysed pull requests (90 KB); the first two entries are kept verbatim and re-wrapped in `{"pullRequests":[…]}`. Nothing inside an entry was altered. Between them they cover both `qualityGateStatus` values. |
-| `sources-lines.json` | `GET api/sources/lines?key=quartznet_quartznet%3Asrc%2FQuartz%2FCore%2FQuartzScheduler.cs&from=940&to=945` | **Live, not synthetic** (the design warned this might 404 anonymously; it does not — `api/sources/raw` is the one that 404s). `code` is syntax-highlighted HTML. `lineHits`/`conditions`/`coveredConditions` are absent because this project publishes no coverage. |
+| `sources-lines.json` | `GET api/sources/lines?key=quartznet_quartznet%3Asrc%2FQuartz%2FCore%2FQuartzScheduler.cs&from=940&to=945` | **Live, not synthetic** (the design warned this might 404 anonymously; it does not — `api/sources/raw` is the one that 404s). `code` is syntax-highlighted HTML. `lineHits`/`conditions`/`coveredConditions` are absent because this project published no coverage when it was captured. |
 | `rules-search-rule-key.json` | `GET api/rules/search?organization=quartznet&rule_key=csharpsquid:S2259&f=descriptionSections,name,cleanCodeAttribute,impacts,repo,langName,securityStandards,tags&ps=1` | **The degraded anonymous response**: the `f` list is accepted, the request succeeds, and `descriptionSections` is simply not in the answer. `requiredEntitlements: []` is present. Flat paging only. `rules-search-with-sections.json` below is the identical request with a token, and it does have the sections — the pair is what closes C1. |
 | `error-400-page-size.json` | `GET api/issues/search?componentKeys=quartznet_quartznet&ps=501` | `'ps' value (501) must be less than 500`. |
 | `error-400-result-cap.json` | `GET api/issues/search?componentKeys=quartznet_quartznet&ps=100&p=101` | `Can return only the first 10000 results. 10100th result asked.` |
@@ -74,9 +74,10 @@ still transitionable at capture time.
 **A different organization and project from every other row here**: organization `apache`, project
 `apache_creadur-rat` (Apache Creadur RAT — public, anonymously readable, 17 522 ncloc, `coverage`
 75.9 %). The reason is simple and worth writing down rather than rediscovering: **`quartznet`
-publishes no coverage report at all**, so no request against it can produce a `lineHits`, a
-`conditions` or a coverage-ranked component tree. The shapes below only exist in a project that
-measures coverage, and the coverage path is the one thing SonarQube knows that a checkout does not
+published no coverage report at all when these were captured** (it does now: `coverage` 89.2 % on
+2026-11-28), so no request against it could produce a `lineHits`, a `conditions` or a
+coverage-ranked component tree. The shapes below only exist in a project that measures coverage,
+and the coverage path is the one thing SonarQube knows that a checkout does not
 (`getFileCoverage`'s whole reason to exist), so it is worth a second project to have them off the
 wire rather than written to suit the mapper. Creadur RAT is small enough that a fifteen-line window
 contains every per-line state at once.

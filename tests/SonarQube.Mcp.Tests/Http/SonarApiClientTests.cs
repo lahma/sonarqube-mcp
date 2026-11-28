@@ -672,8 +672,8 @@ public class SonarApiClientTests
 
         Assert.That(response.Sources!.Count, Is.EqualTo(6));
 
-        // Absent, not zero: this project publishes no coverage, and "not measured" and "measured
-        // and uncovered" call for opposite actions.
+        // Absent, not zero: this project published no coverage when this was captured, and "not
+        // measured" and "measured and uncovered" call for opposite actions.
         foreach (var line in response.Sources!)
         {
             Assert.That(line.LineHits, Is.Null);

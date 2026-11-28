@@ -55,20 +55,54 @@ public class ConfigurationTests
         new("https://SonarCloud.IO", "https://sonarcloud.io/"),
     ];
 
-    /// <summary>URLs the allowlist rejects, each for a different reason.</summary>
-    public static IEnumerable<string> RejectedUrls =>
+    /// <summary>
+    /// URLs the allowlist rejects, each for a different reason, and the value the rejection echoes:
+    /// the value itself, trimmed, except for user-info, which is where a URL carries a credential.
+    /// </summary>
+    public static IEnumerable<TestCaseData> RejectedUrls =>
     [
-        "https://evil.example.com",
-        "http://sonarcloud.io",
-        "https://api.sonarcloud.io",
-        "https://sonarcloud.io.evil.example.com",
-        "https://sonarcloud.io:8443",
-        "https://user:pass@sonarcloud.io",
-        "https://sonarcloud.io/some/path",
-        "https://sonarcloud.io/?a=b",
-        "sonarcloud.io",
-        "not a url at all",
-        "ftp://sonarcloud.io",
+        new("https://evil.example.com", "https://evil.example.com"),
+        new("http://sonarcloud.io", "http://sonarcloud.io"),
+        new("https://api.sonarcloud.io", "https://api.sonarcloud.io"),
+        new("https://sonarcloud.io.evil.example.com", "https://sonarcloud.io.evil.example.com"),
+        new("https://sonarcloud.io:8443", "https://sonarcloud.io:8443"),
+        new("https://user:pass@sonarcloud.io", "https://***@sonarcloud.io"),
+        new("https://sonarcloud.io/some/path", "https://sonarcloud.io/some/path"),
+        new("https://sonarcloud.io/?a=b", "https://sonarcloud.io/?a=b"),
+        new("sonarcloud.io", "sonarcloud.io"),
+        new(" not a url at all ", "not a url at all"),
+        new("ftp://sonarcloud.io", "ftp://sonarcloud.io"),
+    ];
+
+    /// <summary>
+    /// One unusable value per parsed variable, and what is used instead, as the record and the log
+    /// spell it.
+    /// </summary>
+    public static IEnumerable<TestCaseData> UnusableValues =>
+    [
+        new("SONARQUBE_URL", "https://evil.example.com", "https://sonarcloud.io"),
+        new("SONARQUBE_MCP_READ_ONLY", "ture", "off"),
+        new("SONARQUBE_MCP_SKILLS", "sometimes", "on"),
+        new("SONARQUBE_MCP_LOG_LEVEL", "Verbose", "Information"),
+        new("SONARQUBE_MCP_LOG_LEVEL", "42", "Information"),
+        new("SONARQUBE_MCP_MAX_PAGE_SIZE", "1000", "100"),
+        new("SONARQUBE_MCP_MAX_PAGE_SIZE", "banana", "100"),
+        new("SONARQUBE_MCP_DEFAULT_PAGE_SIZE", "0", "50"),
+        new("SONARQUBE_MCP_MAX_SOURCE_LINES", "lots", "2000"),
+        new("SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS", "4", "100"),
+    ];
+
+    /// <summary>Every variable the server parses, in the order they are documented and reported.</summary>
+    private static readonly string[] ParsedVariables =
+    [
+        "SONARQUBE_URL",
+        "SONARQUBE_MCP_READ_ONLY",
+        "SONARQUBE_MCP_SKILLS",
+        "SONARQUBE_MCP_LOG_LEVEL",
+        "SONARQUBE_MCP_MAX_PAGE_SIZE",
+        "SONARQUBE_MCP_DEFAULT_PAGE_SIZE",
+        "SONARQUBE_MCP_MAX_SOURCE_LINES",
+        "SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS",
     ];
 
     [Test]
@@ -79,7 +113,7 @@ public class ConfigurationTests
         Assert.That(options.Token, Is.Null);
         Assert.That(options.Organization, Is.Null);
         Assert.That(options.BaseUrl, Is.EqualTo(SonarQubeMcpOptions.DefaultBaseUrl));
-        Assert.That(options.RejectedBaseUrl, Is.Null);
+        Assert.That(options.RejectedValues, Is.Empty);
         Assert.That(options.DefaultProject, Is.Null);
         Assert.That(options.ReadOnly, Is.False);
         Assert.That(options.ServeSkills, Is.True);
@@ -141,11 +175,11 @@ public class ConfigurationTests
         // The trailing slash is not cosmetic: HttpClient drops the last path segment of a base
         // address that lacks one, so "https://sonarcloud.io" would resolve "api/x" against the root.
         Assert.That(options.BaseUrl, Is.EqualTo(new Uri(expected)));
-        Assert.That(options.RejectedBaseUrl, Is.Null);
+        Assert.That(options.RejectedValues, Is.Empty);
     }
 
     [TestCaseSource(nameof(RejectedUrls))]
-    public void AnythingElseFallsBackToTheDefaultAndIsRecordedForLogging(string value)
+    public void AnythingElseFallsBackToTheDefaultAndIsRecordedForLogging(string value, string echoed)
     {
         var options = Read(("SONARQUBE_URL", value));
 
@@ -153,13 +187,18 @@ public class ConfigurationTests
 
         // Recorded rather than logged here, because this type is built before the logging pipeline
         // exists; McpServerSetup emits the warning at the first moment a logger does.
-        Assert.That(options.RejectedBaseUrl, Is.EqualTo(value.Trim()));
+        var rejected = options.RejectedValues.Single();
+
+        Assert.That(rejected.Variable, Is.EqualTo("SONARQUBE_URL"));
+        Assert.That(rejected.Value, Is.EqualTo(echoed));
+        Assert.That(rejected.Fallback, Is.EqualTo("https://sonarcloud.io"));
     }
 
-    [Test]
-    public void AnUnsetUrlIsNotARejection()
+    [TestCase(null)]
+    [TestCase("   ")]
+    public void AnUnsetUrlIsNotARejection(string? value)
     {
-        Assert.That(Read().RejectedBaseUrl, Is.Null);
+        Assert.That(SonarQubeMcpOptions.FromEnvironment(name => name == "SONARQUBE_URL" ? value : null).RejectedValues, Is.Empty);
     }
 
     [Test]
@@ -358,6 +397,212 @@ public class ConfigurationTests
         Assert.That(options.DefaultPageSize, Is.EqualTo(25));
         Assert.That(options.MaxSourceLines, Is.EqualTo(500));
         Assert.That(options.HttpTimeoutSeconds, Is.EqualTo(30));
+        Assert.That(options.RejectedValues, Is.Empty, "A value the reader accepts is not a rejection.");
+    }
+
+    // ------------------------------------------------------------------ rejected values (D12)
+
+    /// <summary>
+    /// D12: a value the server cannot use falls back, and the fallback is recorded so that it can be
+    /// reported — the variable, the value it ignored and what it uses instead. Before this, only
+    /// <c>SONARQUBE_URL</c> was, and <c>SONARQUBE_MCP_READ_ONLY=ture</c> left every write tool
+    /// registered without a line anywhere saying so.
+    /// </summary>
+    [TestCaseSource(nameof(UnusableValues))]
+    public void AnUnusableValueIsRecordedWithTheVariableTheValueAndWhatIsUsedInstead(
+        string variable,
+        string value,
+        string fallback)
+    {
+        var rejected = Read((variable, value)).RejectedValues.Single();
+
+        Assert.That(rejected.Variable, Is.EqualTo(variable));
+        Assert.That(rejected.Value, Is.EqualTo(value));
+        Assert.That(rejected.Fallback, Is.EqualTo(fallback));
+        Assert.That(
+            rejected.Message,
+            Does.StartWith($"{variable} was set to '{value}', which is not ").Using(StringComparison.Ordinal));
+        Assert.That(
+            rejected.Message,
+            Does.EndWith($"; it was ignored, and {fallback} is used instead.").Using(StringComparison.Ordinal));
+    }
+
+    [Test]
+    public void TheMessageSaysWhatTheVariableWouldHaveAccepted()
+    {
+        var options = Read(
+            ("SONARQUBE_MCP_READ_ONLY", "ture"),
+            ("SONARQUBE_MCP_LOG_LEVEL", "Verbose"),
+            ("SONARQUBE_MCP_MAX_PAGE_SIZE", "1000"));
+
+        Assert.That(
+            options.RejectedValues.Select(rejected => rejected.Message),
+            Is.EqualTo<string[]>(
+            [
+                "SONARQUBE_MCP_READ_ONLY was set to 'ture', which is not one of 1, true, yes, on, 0, false, no " +
+                "or off; it was ignored, and off is used instead.",
+                "SONARQUBE_MCP_LOG_LEVEL was set to 'Verbose', which is not one of Trace, Debug, Information, " +
+                "Warning, Error, Critical or None; it was ignored, and Information is used instead.",
+                "SONARQUBE_MCP_MAX_PAGE_SIZE was set to '1000', which is not a whole number from 1 to 500; it was " +
+                "ignored, and 100 is used instead.",
+            ]));
+    }
+
+    /// <summary>Blank is how a client configuration says "not configured", so it is unset, not rejected.</summary>
+    [Test]
+    public void ABlankValueIsUnsetRatherThanRejected()
+    {
+        var options = SonarQubeMcpOptions.FromEnvironment(static _ => "  ");
+
+        Assert.That(options.RejectedValues, Is.Empty);
+    }
+
+    /// <summary>
+    /// D31: a value the plugin passed is read first, and it is reported under the name it was read
+    /// from, because that is the one the user has to go and change — in the plugin's settings, not in
+    /// their environment, which here says something the server could have used.
+    /// </summary>
+    [Test]
+    public void APluginValueIsRecordedUnderThePrefixedNameItWasReadFrom()
+    {
+        var options = Read(
+            ("CLAUDE_PLUGIN_OPTION_SONARQUBE_URL", "https://sonarqube.example.com"),
+            ("SONARQUBE_URL", "https://sonarqube.us"),
+            ("CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY", "ture"),
+            ("SONARQUBE_MCP_READ_ONLY", "1"));
+
+        Assert.That(
+            options.RejectedValues.Select(rejected => rejected.Variable),
+            Is.EqualTo<string[]>(["CLAUDE_PLUGIN_OPTION_SONARQUBE_URL", "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY"]));
+        Assert.That(options.ReadOnly, Is.False);
+    }
+
+    /// <summary>
+    /// A default page size above the ceiling is clamped rather than replaced by the default, and the
+    /// clamp is reported too: the value as set is not the value used.
+    /// </summary>
+    [Test]
+    public void ADefaultPageSizeAboveTheCeilingIsRecordedWithTheCeilingItWasClampedTo()
+    {
+        var rejected = Read(
+                ("SONARQUBE_MCP_MAX_PAGE_SIZE", "20"),
+                ("SONARQUBE_MCP_DEFAULT_PAGE_SIZE", "400"))
+            .RejectedValues.Single();
+
+        Assert.That(rejected.Variable, Is.EqualTo("SONARQUBE_MCP_DEFAULT_PAGE_SIZE"));
+        Assert.That(rejected.Value, Is.EqualTo("400"));
+        Assert.That(rejected.Fallback, Is.EqualTo("20"));
+        Assert.That(rejected.Message, Contains.Substring("within SONARQUBE_MCP_MAX_PAGE_SIZE (20)").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>What a rejection names as used is what is used, after the clamp.</summary>
+    [Test]
+    public void AnUnusableDefaultPageSizeNamesTheClampedDefaultItFellBackTo()
+    {
+        var options = Read(
+            ("SONARQUBE_MCP_MAX_PAGE_SIZE", "20"),
+            ("SONARQUBE_MCP_DEFAULT_PAGE_SIZE", "nope"));
+
+        Assert.That(options.DefaultPageSize, Is.EqualTo(20));
+        Assert.That(options.RejectedValues.Single().Fallback, Is.EqualTo("20"));
+    }
+
+    /// <summary>Lowering the ceiling alone clamps a default nobody set, which is not a rejection.</summary>
+    [Test]
+    public void ClampingTheDefaultPageSizeNobodySetIsNotARejection()
+    {
+        Assert.That(Read(("SONARQUBE_MCP_MAX_PAGE_SIZE", "10")).RejectedValues, Is.Empty);
+    }
+
+    /// <summary>
+    /// Every parsed variable can be rejected at once, each is reported once and in the documented
+    /// order, and the token — set beside them to a value no parser would accept — is not among them.
+    /// </summary>
+    [Test]
+    public void EveryParsedVariableIsReportedOnceInOrderAndTheTokenIsNotAmongThem()
+    {
+        const string Token = "squ_ture-1000-Verbose";
+
+        var options = Read(
+            ("SONARQUBE_TOKEN", Token),
+            ("SONARQUBE_ORG", "not an org"),
+            ("SONARQUBE_MCP_DEFAULT_PROJECT", "not a project"),
+            ("SONARQUBE_URL", "https://evil.example.com"),
+            ("SONARQUBE_MCP_READ_ONLY", "ture"),
+            ("SONARQUBE_MCP_SKILLS", "sometimes"),
+            ("SONARQUBE_MCP_LOG_LEVEL", "Verbose"),
+            ("SONARQUBE_MCP_MAX_PAGE_SIZE", "1000"),
+            ("SONARQUBE_MCP_DEFAULT_PAGE_SIZE", "nope"),
+            ("SONARQUBE_MCP_MAX_SOURCE_LINES", "lots"),
+            ("SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS", "soon"));
+
+        Assert.That(options.RejectedValues.Select(rejected => rejected.Variable), Is.EqualTo(ParsedVariables));
+        Assert.That(options.Token, Is.EqualTo(Token));
+
+        foreach (var rejected in options.RejectedValues)
+        {
+            Assert.That(rejected.Message, !Contains.Substring(Token).Using(StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// The rule that keeps a rejection safe to echo: only a parsed variable can be rejected, and the
+    /// token, the organization and the default project are free strings that are never validated.
+    /// A value that every parser refuses is still taken as it is — under either name the token has.
+    /// </summary>
+    [TestCase("SONARQUBE_TOKEN")]
+    [TestCase("CLAUDE_PLUGIN_OPTION_SONARQUBE_TOKEN")]
+    [TestCase("SONARQUBE_ORG")]
+    [TestCase("SONARQUBE_MCP_DEFAULT_PROJECT")]
+    public void AFreeStringIsNeverRejectedSoItIsNeverEchoed(string variable)
+    {
+        string[] values = ["ture", "1000", "Verbose", "https://user:secret@evil.example.com", "not a url at all"];
+
+        foreach (var value in values)
+        {
+            Assert.That(Read((variable, value)).RejectedValues, Is.Empty, value);
+        }
+    }
+
+    /// <summary>
+    /// <c>SONARQUBE_URL</c> is the one parsed variable a credential can ride in, as the user-info of
+    /// the URL, so that part is masked before the value is recorded — with a scheme or without one.
+    /// </summary>
+    [TestCase("https://user:squ_secret@sonarcloud.io", "https://***@sonarcloud.io")]
+    [TestCase("https://squ_secret@sonarqube.us/", "https://***@sonarqube.us/")]
+    [TestCase("user:squ_secret@sonarcloud.io", "***@sonarcloud.io")]
+    [TestCase("https://sonarcloud.io/?email=ada@example.com", "https://sonarcloud.io/?email=ada@example.com")]
+    public void AUrlsUserInfoIsMaskedBeforeTheValueIsRecorded(string value, string echoed)
+    {
+        var rejected = Read(("SONARQUBE_URL", value)).RejectedValues.Single();
+
+        Assert.That(rejected.Value, Is.EqualTo(echoed));
+        Assert.That(rejected.Message, Contains.Substring($"'{echoed}'").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The server logs each rejection as one warning, at the first moment a logger exists; a
+    /// configuration with none logs nothing.
+    /// </summary>
+    [Test]
+    public void EachRejectedValueIsLoggedAsOneWarning()
+    {
+        var options = Read(
+            ("SONARQUBE_URL", "https://evil.example.com"),
+            ("SONARQUBE_MCP_MAX_PAGE_SIZE", "1000"));
+
+        var logger = new CapturingLogger();
+        McpServerSetup.ReportRejectedValues(logger, options);
+
+        Assert.That(logger.Entries.Select(entry => entry.Level), Is.EqualTo<LogLevel[]>([LogLevel.Warning, LogLevel.Warning]));
+        Assert.That(
+            logger.Entries.Select(entry => entry.Message),
+            Is.EqualTo(options.RejectedValues.Select(rejected => rejected.Message)));
+
+        var clean = new CapturingLogger();
+        McpServerSetup.ReportRejectedValues(clean, Read());
+
+        Assert.That(clean.Entries, Is.Empty);
     }
 
     [Test]
@@ -387,6 +632,25 @@ public class ConfigurationTests
         }
 
         return SonarQubeMcpOptions.FromEnvironment(name => map.TryGetValue(name, out var value) ? value : null);
+    }
+
+    /// <summary>Keeps what a logger was asked to write, formatted, with its level.</summary>
+    private sealed class CapturingLogger : ILogger
+    {
+        internal List<(LogLevel Level, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
     }
 
     // ---------------------------------------------------------------------------------------

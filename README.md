@@ -290,10 +290,11 @@ repository name.
 ## Environment variables
 
 Configuration is environment variables only; there are no config files and no configuration
-providers. Every value is read once at startup, and a malformed or out-of-range value falls back
-to the documented default rather than failing the process (in server mode there would be nowhere
-to report it — stdout is the protocol channel). `sonarqube-mcp status` prints the same list, and is
-the authority when this table and the binary disagree.
+providers. Every value is read once at startup. A malformed or out-of-range value falls back to the
+documented default rather than failing the process, and the server says so twice — in a warning on
+stderr and in `sonarqube-mcp status` — naming the variable, the value it ignored and the one it
+uses instead. `sonarqube-mcp status` prints the same list as this table, and is the authority when
+the two disagree.
 
 | Variable | Default | Meaning |
 |---|---|---|

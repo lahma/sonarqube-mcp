@@ -845,6 +845,7 @@ internal static class ResultMapper
         var duplicated = new List<int>();
         var lines = new List<FileCoverageLine>();
         var measured = false;
+        var lastLine = 0;
 
         foreach (var line in response.Sources ?? [])
         {
@@ -852,6 +853,8 @@ internal static class ResultMapper
             {
                 continue;
             }
+
+            lastLine = Math.Max(lastLine, number);
 
             var hits = line.LineHits;
             var conditions = line.Conditions;
@@ -912,7 +915,7 @@ internal static class ResultMapper
         return new FileCoverageResult
         {
             Component = component,
-            Path = ComponentKeys.PathFor(component, ComponentKeys.NoComponents),
+            Path = ComponentKeys.PathIn(component, project),
             From = from,
             To = to,
             UncoveredLines = uncovered,
@@ -920,7 +923,16 @@ internal static class ResultMapper
             NewLines = newLines,
             DuplicatedLines = duplicated,
             Lines = lines,
-            Note = CoverageNote(measured, uncovered.Count == 0 && partial.Count == 0, onlyUncovered, from, to),
+            // sources/lines stops at the file's last line, so an answer that ends before `to` has
+            // reached the end of the file, and from 1 that is the whole of it. An answer that reaches
+            // `to` may have more file after it, which is all a file of exactly that length can say.
+            Note = CoverageNote(
+                measured,
+                wholeFile: from == 1 && lastLine < to,
+                uncovered.Count == 0 && partial.Count == 0,
+                onlyUncovered,
+                from,
+                to),
             Url = ComponentKeys.ComponentUrl(baseUrl, project, component, scope),
         };
     }
@@ -1845,18 +1857,28 @@ internal static class ResultMapper
     /// apart.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A file with no coverage data and a range where every line is covered both answer with an empty
     /// <c>uncoveredLines</c> and an empty <c>partiallyCoveredLines</c>, and they mean opposite things.
     /// The unmeasured case has always said so; the clean case used to say nothing, leaving the caller
     /// to infer success from an absence — which is the inference this whole tool exists to prevent.
     /// So it is stated outright.
+    /// </para>
+    /// <para>
+    /// A range with no coverage data is a fact about the file only when the range is the whole file.
+    /// Inside a measured file, the lines without executable code — a license header, imports,
+    /// declarations — carry no coverage data either, so the top sixty lines of a file with seventeen
+    /// uncovered lines further down read exactly like a file nobody measured. Such a range is reported
+    /// as itself, with the call that answers for the whole file.
+    /// </para>
     /// </remarks>
     /// <param name="measured">Whether any line in the range carried coverage data at all.</param>
+    /// <param name="wholeFile">Whether the range started at line 1 and the file ended inside it.</param>
     /// <param name="clean">Whether the range was measured and nothing in it is uncovered or partial.</param>
     /// <param name="onlyUncovered">Whether <c>lines</c> was filtered.</param>
     /// <param name="from">First line read.</param>
     /// <param name="to">Last line read.</param>
-    private static string CoverageNote(bool measured, bool clean, bool onlyUncovered, int from, int to)
+    private static string CoverageNote(bool measured, bool wholeFile, bool clean, bool onlyUncovered, int from, int to)
     {
         const string CoveredLinesNote =
             "lines gives the hit and branch counts of every covered or branching line; a line in neither lines " +
@@ -1864,12 +1886,20 @@ internal static class ResultMapper
 
         var range = string.Create(CultureInfo.InvariantCulture, $"Lines {from}–{to} were read. ");
 
-        if (!measured)
+        if (!measured && wholeFile)
         {
             return range +
                 "SonarQube has no coverage data for this file, so uncoveredLines being empty does not mean the " +
                 "file is covered — it means coverage was never measured. Check that the analysis publishes a " +
                 "coverage report, or read the project's coverage metric with getComponentMeasures.";
+        }
+
+        if (!measured)
+        {
+            return range +
+                "No line in this range has coverage data, which is what a range with no executable line looks " +
+                "like: a license header, imports, declarations. It does not say whether the file is measured; " +
+                "getComponentMeasures with metricKeys [\"coverage\"] on this file does.";
         }
 
         if (clean)

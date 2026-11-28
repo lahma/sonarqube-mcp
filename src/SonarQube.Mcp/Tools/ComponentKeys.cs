@@ -112,8 +112,10 @@ internal static class ComponentKeys
     /// <remarks>
     /// The fallback is the substring after the first <c>:</c>, which is what a component key is made
     /// of. It is used when the sidecar is missing — a request that did not ask for it, or an endpoint
-    /// that does not send one — and it produces the right answer for every file component; only a
-    /// directory or project component, whose key has no path part, falls through to the key itself.
+    /// that does not send one — and it produces the right answer for every file component of a
+    /// project whose key has no colon of its own; only a directory or project component, whose key
+    /// has no path part, falls through to the key itself. A caller that knows the project uses
+    /// <see cref="PathIn"/>, which is right for a <c>group:artifact</c> project key too.
     /// </remarks>
     internal static string PathFor(string? componentKey, IReadOnlyDictionary<string, string> paths)
     {
