@@ -1439,6 +1439,117 @@ internal static class ResultMapper
         };
     }
 
+    /// <summary>
+    /// Maps how a <c>waitForAnalysis</c> call ended, and says what to do next.
+    /// </summary>
+    /// <param name="outcome">The wait's end state and its last observation.</param>
+    /// <param name="commit">The commit waited for.</param>
+    /// <param name="project">The project waited on.</param>
+    /// <param name="scope">The scope waited on.</param>
+    /// <param name="gate">The quality gate, read once the analysis succeeded.</param>
+    /// <param name="baseUrl">The server base URL.</param>
+    internal static AnalysisWaitResult WaitedAnalysis(
+        AnalysisWaitOutcome outcome,
+        string commit,
+        string project,
+        AnalysisScope scope,
+        QualityGateResult? gate,
+        string baseUrl)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+
+        var last = outcome.Last;
+        var lastTask = last.LastTask is null ? null : MapTask(last.LastTask);
+        var waitedSeconds = (int) Math.Round(outcome.Waited.TotalSeconds, MidpointRounding.AwayFromZero);
+
+        return new AnalysisWaitResult
+        {
+            Done = outcome.State is AnalysisWait.Analysed or AnalysisWait.Failed,
+            Outcome = outcome.State,
+            Commit = commit,
+            ProjectKey = project,
+            Branch = scope.Branch,
+            PullRequest = scope.PullRequest,
+            WaitedSeconds = waitedSeconds,
+            CommitSha = last.CommitSha,
+            PendingTasks = last.Pending.Count,
+            LastTask = lastTask,
+            QualityGate = gate,
+            Note = WaitNote(outcome.State, last, lastTask, commit, scope, gate, waitedSeconds),
+            Url = ComponentKeys.ProjectUrl(baseUrl, project, scope),
+        };
+    }
+
+    /// <summary>Turns a wait's end state into the caller's next move.</summary>
+    private static string WaitNote(
+        string state,
+        AnalysisObservation last,
+        AnalysisTask? lastTask,
+        string commit,
+        AnalysisScope scope,
+        QualityGateResult? gate,
+        int waitedSeconds)
+    {
+        var name = ScopeOf(scope);
+        var waited = waitedSeconds.ToString(CultureInfo.InvariantCulture);
+
+        switch (state)
+        {
+            case AnalysisWait.Analysed:
+            {
+                var warnings = lastTask?.WarningCount.GetValueOrDefault() > 0
+                    ? " The analysis raised " + lastTask.WarningCount.GetValueOrDefault().ToString(CultureInfo.InvariantCulture) +
+                      " scanner warning(s); the CI log has their text."
+                    : string.Empty;
+
+                return "SonarQube has finished analysing " + commit + " on " + name + ", so the quality gate, issues " +
+                       "and measures now describe that commit. The gate is " + (gate?.Status ?? "NONE") + "." + warnings;
+            }
+
+            case AnalysisWait.Failed:
+                return "The analysis of " + name + " " + (lastTask?.Status == "CANCELED" ? "was cancelled" : "FAILED") +
+                       ", so every read for it still describes its previous analysis" +
+                       (last.CommitSha is { } previous ? " (commit " + previous + ")" : string.Empty) + ". " +
+                       (lastTask?.ErrorMessage is { Length: > 0 } message
+                           ? "SonarQube reported: " + message
+                           : "SonarQube reported no message; the scanner log in CI has the detail.");
+
+            case AnalysisWait.Analysing:
+                var queued = last.Pending.Count > 0 && string.Equals(last.Pending[0].Status, "PENDING", StringComparison.Ordinal);
+
+                return "An analysis of " + name + " is still " + (queued ? "queued" : "running") + " after " + waited +
+                       " s. Reads answer from the previous analysis until it finishes; call waitForAnalysis again to " +
+                       "keep waiting.";
+
+            default:
+                var seen = !last.ScopeFound
+                    ? "SonarQube has no processed analysis of " + name
+                    : last.CommitSha is { } sha
+                        ? name + " was last analysed at commit " + sha +
+                          (last.AnalysisDate is { } date ? " (" + date.ToString("u", CultureInfo.InvariantCulture) + ")" : string.Empty) +
+                          ", not " + commit
+                        : name + "'s last analysis recorded no commit, so " + commit + " cannot be matched against it";
+
+                var earlierFailure = lastTask is not null && (lastTask.Status is "FAILED" or "CANCELED")
+                    ? " Its last analysis task " + (lastTask.Status == "CANCELED" ? "was cancelled" : "FAILED") +
+                      " before this wait began" +
+                      (lastTask.ErrorMessage is { Length: > 0 } reason ? " (" + reason + ")" : string.Empty) +
+                      "; if that was this commit's report, the commit will not appear."
+                    : string.Empty;
+
+                return seen + ", and nothing is queued for it after " + waited + " s. Either the CI has not uploaded " +
+                       "this commit's report yet, or it is analysed under another branch or pull request - " +
+                       "listPullRequests and listBranches report each scope's commitSha. Call waitForAnalysis again " +
+                       "once the CI's scanner step has run." + earlierFailure;
+        }
+    }
+
+    /// <summary>Names a scope the way the notes do, main branch included.</summary>
+    private static string ScopeOf(AnalysisScope scope) =>
+        scope.PullRequest is { } pullRequest ? "pull request " + pullRequest
+        : scope.Branch is { } branch ? "branch " + branch
+        : "the main branch";
+
     /// <summary>Maps one Compute Engine task, reconciling the two names for its finish time.</summary>
     private static AnalysisTask MapTask(CeTaskDto task) => new()
     {

@@ -87,7 +87,7 @@ internal sealed class MeasureReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Measures(response, metrics, project, scope, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -170,7 +170,7 @@ internal sealed class MeasureReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.TreeMeasures(response, metrics, rankBy, analysisScope, paging.Page, paging.PageSize);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -239,7 +239,7 @@ internal sealed class MeasureReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.History(response, componentKey, paging.Page, paging.PageSize);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -280,7 +280,7 @@ internal sealed class MeasureReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Metrics(response, query, domain, includeDataMetrics);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -347,6 +347,6 @@ internal sealed class MeasureReadTools
                 onlyUncovered,
                 scope,
                 options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 }

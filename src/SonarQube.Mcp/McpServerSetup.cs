@@ -6,6 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 using ModelContextProtocol;
+using ModelContextProtocol.Extensions.Tasks;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
@@ -144,7 +145,16 @@ internal static class McpServerSetup
             })
             // D33: a call whose argument names are not the advertised ones is answered before the
             // tool runs, rather than bound partially or failed with the SDK's unexplained error.
-            .WithRequestFilters(filters => filters.AddCallToolFilter(ToolArgumentNames.Filter));
+            .WithRequestFilters(filters =>
+            {
+                filters.AddCallToolFilter(ToolArgumentNames.Filter);
+
+                // D36: inside a task, an exception the extension would swallow ends the task instead.
+                filters.AddCallToolFilter(ToolTasks.EndFailedTasks);
+            })
+            // D36: the tasks extension, for waitForAnalysis alone. A client that declares it gets that
+            // call as a task it polls; every other call, and every other client, is answered inline.
+            .WithTasks(ToolTasks.CreateStore(), tasks => tasks.ExecutionModeSelector = ToolTasks.SelectExecutionMode);
 
         // One WithTools<T>(jsonOptions) per tool class - never WithToolsFromAssembly, which is not
         // AOT-safe (IL2026). These also populate the tool collection, which is what makes the server

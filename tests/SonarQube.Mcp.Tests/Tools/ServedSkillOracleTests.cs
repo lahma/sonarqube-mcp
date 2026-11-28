@@ -27,7 +27,8 @@ namespace SonarQube.Mcp.Tests.Tools;
 /// <c>ModelContextProtocol.Extensions.Skills</c> 2.4.0 (2026-11-28), with the raw requests below sent
 /// over the same in-memory pipes. It is the oracle the hand-written implementation is held to: same
 /// results, same error codes. The one difference is deliberate and stated in
-/// <see cref="TheHandWrittenServerAnswersWhatThePackageAnswered"/>.
+/// <see cref="TheHandWrittenServerAnswersWhatThePackageAnswered"/>, beside the one extension the
+/// server has declared since the recording.
 /// </para>
 /// <para>
 /// The requests are raw JSON-RPC lines rather than SDK client calls, so what is compared is what goes on
@@ -77,6 +78,10 @@ public class ServedSkillOracleTests
                 // resource list is one fixed file that never changes, so the hand-written server
                 // declares the capability with no options at all.
                 expected["capabilities"]!["resources"] = new JsonObject();
+
+                // Not a difference from the package but an addition after the recording: the tasks
+                // extension waitForAnalysis runs under (D36), declared beside the skills one.
+                expected["capabilities"]!["extensions"]!["io.modelcontextprotocol/tasks"] = new JsonObject();
             }
 
             if (expected["error"] is { } error)

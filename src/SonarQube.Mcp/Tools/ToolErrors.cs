@@ -94,18 +94,30 @@ internal static class ToolErrors
     /// Runs a tool body, converting anything it throws into an <see cref="McpException"/>.
     /// </summary>
     /// <remarks>
-    /// <see cref="OperationCanceledException"/> is rethrown untouched: the client cancelled, and the
+    /// An <see cref="OperationCanceledException"/> is one of two things. A timeout (see
+    /// <see cref="IsTimeout"/>) becomes the timeout error, because nobody cancelled the call and the
+    /// caller can act on it. Anything else is the client's cancellation and is rethrown untouched: the
     /// SDK's cancellation path — not an error result — is the correct answer. An
     /// <see cref="McpException"/> from argument validation is already the finished product and passes
     /// through unchanged.
     /// </remarks>
-    internal static async Task<T> ExecuteAsync<T>(ToolCallContext context, Func<Task<T>> operation)
+    /// <param name="context">What the call was doing, for the message.</param>
+    /// <param name="operation">The tool body.</param>
+    /// <param name="cancellationToken">The caller's token, which tells its cancellation from a timeout.</param>
+    internal static async Task<T> ExecuteAsync<T>(
+        ToolCallContext context,
+        Func<Task<T>> operation,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(operation);
 
         try
         {
             return await operation().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException timeout) when (IsTimeout(timeout, cancellationToken))
+        {
+            throw new McpException(Timeout(), timeout);
         }
         catch (OperationCanceledException)
         {
@@ -120,6 +132,59 @@ internal static class ToolErrors
             throw ToMcpException(exception, context);
         }
     }
+
+    /// <summary>
+    /// Whether a cancellation is really a request that ran out of time: one whose inner exception is a
+    /// <see cref="TimeoutException"/>, while the caller's own token is not cancelled.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="HttpClient"/> reports its <see cref="HttpClient.Timeout"/>
+    /// (<c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c>) as a <see cref="TaskCanceledException"/>, and on
+    /// .NET 10 stamps it with a cancelled token of its own, so neither the exception type nor its token
+    /// says whether anybody cancelled. The wrapped <see cref="TimeoutException"/> does, and checking the
+    /// caller's token as well keeps a cancellation that raced the timeout a cancellation. The one rule
+    /// both <see cref="ExecuteAsync"/> and <c>waitForAnalysis</c>'s polling apply.
+    /// </remarks>
+    /// <param name="exception">What was thrown.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    internal static bool IsTimeout(OperationCanceledException exception, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+
+        return exception.InnerException is TimeoutException && !cancellationToken.IsCancellationRequested;
+    }
+
+    /// <summary>
+    /// Logs a timeout the caller survives instead of reporting it — a poll of <c>waitForAnalysis</c>
+    /// that SonarQube did not answer in time, which the next poll repeats.
+    /// </summary>
+    internal static void LogSurvivedTimeout(ToolCallContext context, OperationCanceledException timeout)
+    {
+        ArgumentNullException.ThrowIfNull(timeout);
+
+        if (_logger.IsEnabled(LogLevel.Warning))
+        {
+            _logger.LogWarning(
+                "Tool {Tool} for project {Project}: SonarQube Cloud did not answer one read within {Seconds} s; " +
+                "reading again on the next poll",
+                context.Tool,
+                context.Project,
+                _options.HttpTimeoutSeconds);
+        }
+    }
+
+    /// <summary>
+    /// A request that ran out of time. Nothing was wrong with it, so the message says what makes the
+    /// next attempt more likely to finish, and which setting is the bound.
+    /// </summary>
+    private static string Timeout() =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"SonarQube Cloud did not answer within {_options.HttpTimeoutSeconds} seconds, the request timeout " +
+            $"SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS sets, so the request was abandoned; nobody cancelled it. Call " +
+            $"again - a slow answer is often a passing one. If it times out again, ask for less in one call (a " +
+            $"smaller pageSize, fewer metricKeys, a narrower component or search), or raise " +
+            $"SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS (5-600) in the environment this server is launched with.");
 
     /// <summary>Maps one exception to the error the caller sees.</summary>
     internal static McpException ToMcpException(Exception exception, ToolCallContext context)

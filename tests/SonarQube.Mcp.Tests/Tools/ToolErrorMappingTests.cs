@@ -542,7 +542,8 @@ public sealed class ToolErrorMappingTests : IDisposable
         _ = await Assert.ThrowsAsync<OperationCanceledException>(() =>
             ToolErrors.ExecuteAsync<string>(
                 new ToolCallContext("listProjects"),
-                () => throw new OperationCanceledException()));
+                () => throw new OperationCanceledException(),
+                TestContext.CurrentContext.CancellationToken));
     }
 
     /// <summary>Argument validation has already produced the finished product; the funnel leaves it alone.</summary>
@@ -552,7 +553,10 @@ public sealed class ToolErrorMappingTests : IDisposable
         var original = new McpException("already actionable");
 
         var thrown = await Assert.ThrowsAsync<McpException>(() =>
-            ToolErrors.ExecuteAsync<string>(new ToolCallContext("listProjects"), () => throw original));
+            ToolErrors.ExecuteAsync<string>(
+                new ToolCallContext("listProjects"),
+                () => throw original,
+                TestContext.CurrentContext.CancellationToken));
 
         Assert.That(thrown, Is.SameAs(original));
     }
@@ -567,7 +571,8 @@ public sealed class ToolErrorMappingTests : IDisposable
         var exception = await Assert.ThrowsAsync<McpException>(() =>
             ToolErrors.ExecuteAsync<string>(
                 new ToolCallContext("listProjects"),
-                () => throw new InvalidTimeZoneException("the clock exploded")));
+                () => throw new InvalidTimeZoneException("the clock exploded"),
+                TestContext.CurrentContext.CancellationToken));
 
         Assert.That(exception!.Message, Contains.Substring("Unexpected error: InvalidTimeZoneException").Using(StringComparison.Ordinal));
         Assert.That(exception.Message, Contains.Substring("the clock exploded").Using(StringComparison.Ordinal));
@@ -594,7 +599,8 @@ public sealed class ToolErrorMappingTests : IDisposable
             var exception = await Assert.ThrowsAsync<McpException>(() =>
                 ToolErrors.ExecuteAsync<string>(
                     new ToolCallContext("listProjects", "quartznet_quartznet"),
-                    () => throw new InvalidOperationException("boom")));
+                    () => throw new InvalidOperationException("boom"),
+                    TestContext.CurrentContext.CancellationToken));
 
             Assert.That(exception!.Message, Contains.Substring("Unexpected error: InvalidOperationException: boom").Using(StringComparison.Ordinal));
         }

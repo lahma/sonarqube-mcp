@@ -44,7 +44,7 @@
         },
         {
           "name": "SONARQUBE_MCP_READ_ONLY",
-          "description": "Set to 1 to register only the eighteen read tools. The five write tools - transitionIssue, assignIssue, addIssueComment, setHotspotStatus and bulkUpdateIssues - are then absent from tools/list rather than refused when called.",
+          "description": "Set to 1 to register only the nineteen read tools. The five write tools - transitionIssue, assignIssue, addIssueComment, setHotspotStatus and bulkUpdateIssues - are then absent from tools/list rather than refused when called.",
           "isRequired": false,
           "isSecret": false
         }

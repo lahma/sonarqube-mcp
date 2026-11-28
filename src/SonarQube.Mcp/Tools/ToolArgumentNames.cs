@@ -35,23 +35,31 @@ internal static class ToolArgumentNames
         McpRequestHandler<CallToolRequestParams, CallToolResult> next) =>
         async (context, cancellationToken) =>
         {
-            // A call to an unknown tool has no match, and the SDK's own answer to that is left alone.
-            if (context.MatchedPrimitive is McpServerTool tool)
+            if (Refusal(context) is { } problem)
             {
-                var problem = Check(tool.ProtocolTool, context.Params?.Arguments?.Keys ?? []);
-
-                if (problem is not null)
+                return new CallToolResult
                 {
-                    return new CallToolResult
-                    {
-                        IsError = true,
-                        Content = [new TextContentBlock { Text = problem }],
-                    };
-                }
+                    IsError = true,
+                    Content = [new TextContentBlock { Text = problem }],
+                };
             }
 
             return await next(context, cancellationToken).ConfigureAwait(false);
         };
+
+    /// <summary>
+    /// What <see cref="Filter"/> would answer this call with, or <see langword="null"/> when it lets it
+    /// through. Also asked by the tasks selector, so that a refused call is never made a task (D36).
+    /// </summary>
+    internal static string? Refusal(RequestContext<CallToolRequestParams> context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+
+        // A call to an unknown tool has no match, and the SDK's own answer to that is left alone.
+        return context.MatchedPrimitive is McpServerTool tool
+            ? Check(tool.ProtocolTool, context.Params?.Arguments?.Keys ?? [])
+            : null;
+    }
 
     /// <summary>
     /// What is wrong with these argument names for this tool, as a message for the model, or

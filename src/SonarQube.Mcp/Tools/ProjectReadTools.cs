@@ -1,5 +1,6 @@
 using System.ComponentModel;
 
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using SonarQube.Mcp.Configuration;
@@ -80,7 +81,7 @@ internal sealed class ProjectReadTools
                 paging.PageSize,
                 options.BaseUrlText,
                 authenticated: options.Token is not null);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -138,7 +139,7 @@ internal sealed class ProjectReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Components(response, paging.Page, paging.PageSize);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -170,7 +171,7 @@ internal sealed class ProjectReadTools
             var response = await client.ListBranchesAsync(project, cancellationToken).ConfigureAwait(false);
 
             return ResultMapper.Branches(response, project, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -206,7 +207,7 @@ internal sealed class ProjectReadTools
             var response = await client.ListPullRequestsAsync(project, cancellationToken).ConfigureAwait(false);
 
             return ResultMapper.PullRequests(response, project, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -240,14 +241,11 @@ internal sealed class ProjectReadTools
 
         var context = new ToolCallContext("getQualityGateStatus", project);
 
-        return await ToolErrors.ExecuteAsync(context, async () =>
-        {
-            var gate = await client
-                .GetQualityGateAsync(project, scope.Branch, scope.PullRequest, cancellationToken)
-                .ConfigureAwait(false);
-
-            return ResultMapper.QualityGate(gate, project, scope, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        return await ToolErrors.ExecuteAsync(
+                context,
+                () => ReadQualityGateAsync(client, options, project, scope, cancellationToken),
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -259,11 +257,12 @@ internal sealed class ProjectReadTools
         UseStructuredContent = true)]
     [Description(
         "Reports what SonarQube is doing with this project right now: analyses that are queued or running, " +
-        "and the last one that finished, each with the branch or pull request it belongs to. Call this first " +
-        "when the analysis runs in CI. A scanner step going green only means the report was uploaded - " +
-        "SonarQube processes it afterwards, and until it finishes getQualityGateStatus, searchIssues and the " +
-        "measure tools all answer from the previous analysis without saying so. This is also the only place a " +
-        "failed analysis and its error message are visible; a failed analysis leaves stale numbers rather than " +
+        "and the last one that finished, each with the branch or pull request it belongs to. It never waits: " +
+        "after a push, waitForAnalysis waits for that commit. A scanner step going green only means the report " +
+        "was uploaded - SonarQube processes it afterwards, and until it finishes getQualityGateStatus, " +
+        "searchIssues and the measure tools all answer from the previous analysis without saying so. This is " +
+        "also the only place a failed analysis and its error message are visible; a failed analysis leaves " +
+        "stale numbers rather than " +
         "bad ones. A task names no commit - listPullRequests and listBranches report the one an analysis ran on - " +
         "and a finished task's analysisId names the analysis it produced. Unlike every other tool here the " +
         "answer changes between identical calls, so re-read it rather than caching it.")]
@@ -288,6 +287,81 @@ internal sealed class ProjectReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.AnalysisStatus(response, project, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    [McpServerTool(
+        Name = ToolTasks.WaitForAnalysis,
+        Title = "Wait for analysis",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = true,
+        UseStructuredContent = true)]
+    [Description(
+        "Waits until SonarQube has processed the analysis of one commit on a branch or pull request, then " +
+        "reports how it ended and, when it succeeded, the quality gate. Call it after a push with the pushed " +
+        "commit instead of polling getAnalysisStatus. A client that runs MCP tasks gets a task and keeps " +
+        "working while the server waits, up to 30 minutes; any other call stops waiting after 25 seconds, " +
+        "with done=false and what it saw when the analysis has not finished - call again then. A failed " +
+        "analysis ends the wait with SonarQube's error message.")]
+    public static async Task<AnalysisWaitResult> WaitForAnalysisAsync(
+        SonarApiClient client,
+        SonarQubeMcpOptions options,
+        TimeProvider timeProvider,
+        RequestContext<CallToolRequestParams>? request,
+        [Description("The commit SHA the CI analyses, as git rev-parse HEAD prints it, or at least its first 7 hex characters. Not a branch name or HEAD.")]
+        string commit,
+        [Description(ParameterDescriptions.ProjectKey)]
+        string? projectKey = null,
+        [Description(ParameterDescriptions.Branch)]
+        string? branch = null,
+        [Description(ParameterDescriptions.PullRequest)]
+        string? pullRequest = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+
+        var sha = ToolDefaults.ResolveCommit(commit);
+        var project = ToolDefaults.ResolveProject(projectKey, options);
+        var scope = ToolDefaults.ResolveScope(branch, pullRequest);
+
+        // D36: a task may wait long, because the client polls it and can cancel it; a call that holds
+        // the client's request open waits briefly and says what it saw.
+        var bound = ToolTasks.RunsAsTask(request) ? AnalysisWait.TaskBound : AnalysisWait.SynchronousBound;
+
+        var call = new ToolCallContext(ToolTasks.WaitForAnalysis, project);
+
+        return await ToolErrors.ExecuteAsync(call, async () =>
+        {
+            var outcome = await AnalysisWait
+                .WaitAsync(client, project, scope, sha, bound, timeProvider, cancellationToken)
+                .ConfigureAwait(false);
+
+            var gate = outcome.State == AnalysisWait.Analysed
+                ? await ReadQualityGateAsync(client, options, project, scope, cancellationToken).ConfigureAwait(false)
+                : null;
+
+            return ResultMapper.WaitedAnalysis(outcome, sha, project, scope, gate, options.BaseUrlText);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Reads a scope's quality gate: the one way both <c>getQualityGateStatus</c> and a finished
+    /// <c>waitForAnalysis</c> read it.
+    /// </summary>
+    private static async Task<QualityGateResult> ReadQualityGateAsync(
+        SonarApiClient client,
+        SonarQubeMcpOptions options,
+        string project,
+        AnalysisScope scope,
+        CancellationToken cancellationToken)
+    {
+        var gate = await client
+            .GetQualityGateAsync(project, scope.Branch, scope.PullRequest, cancellationToken)
+            .ConfigureAwait(false);
+
+        return ResultMapper.QualityGate(gate, project, scope, options.BaseUrlText);
     }
 }

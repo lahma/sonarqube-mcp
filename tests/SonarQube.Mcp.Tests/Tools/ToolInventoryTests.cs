@@ -1,6 +1,7 @@
 using DescriptionAttribute = System.ComponentModel.DescriptionAttribute;
 using System.Reflection;
 
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using NUnit.Framework;
@@ -60,26 +61,30 @@ public class ToolInventoryTests
         "setHotspotStatus",
         "summarizeIssues",
         "transitionIssue",
+        "waitForAnalysis",
     ];
 
     /// <summary>
     /// The parameter types the SDK binds from DI or from the protocol, and therefore leaves out of
-    /// the generated schema. Everything else is a model-supplied argument.
+    /// the generated schema. Everything else is a model-supplied argument. The clock and the request
+    /// context are <c>waitForAnalysis</c>'s: the one tool that waits, and the one that may run as a task.
     /// </summary>
     private static readonly Type[] InjectedParameterTypes =
     [
         typeof(SonarApiClient),
         typeof(SonarQubeMcpOptions),
+        typeof(TimeProvider),
+        typeof(RequestContext<CallToolRequestParams>),
         typeof(CancellationToken),
     ];
 
     [Test]
-    public void ExactlyTwentyThreeToolsAreDeclaredAcrossTheFourToolClasses()
+    public void ExactlyTwentyFourToolsAreDeclaredAcrossTheFourToolClasses()
     {
         Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(4));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(23));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(24));
     }
 
     [Test]
@@ -107,6 +112,7 @@ public class ToolInventoryTests
     [TestCase("listPullRequests", "List pull requests")]
     [TestCase("getQualityGateStatus", "Get quality gate status")]
     [TestCase("getAnalysisStatus", "Get analysis status")]
+    [TestCase("waitForAnalysis", "Wait for analysis")]
     [TestCase("searchIssues", "Search issues")]
     [TestCase("getIssue", "Get issue")]
     [TestCase("getIssueChangelog", "Get issue changelog")]
@@ -133,14 +139,15 @@ public class ToolInventoryTests
     }
 
     /// <summary>
-    /// The eighteen read tools, whose whole annotation story is "changes nothing, same answer twice,
+    /// The nineteen read tools, whose whole annotation story is "changes nothing, same answer twice,
     /// talks to a system outside this process". <c>destructiveHint</c> must be <b>absent</b>: the
     /// SDK omits it unless the attribute sets it, and a destructive hint on a read-only tool is
     /// noise in front of a decision <c>readOnlyHint</c> has already made.
     /// <para>
-    /// <c>getAnalysisStatus</c> is idempotent here in the sense the annotation means — calling it
-    /// changes nothing — even though its answer is expected to differ between calls, which is the
-    /// entire reason it exists. The hint is about effects, not about a stable response.
+    /// <c>getAnalysisStatus</c> and <c>waitForAnalysis</c> are idempotent here in the sense the
+    /// annotation means — calling them changes nothing — even though their answers are expected to
+    /// differ between calls, which is the entire reason they exist. The hint is about effects, not
+    /// about a stable response.
     /// </para>
     /// </summary>
     [TestCase("listProjects")]
@@ -149,6 +156,7 @@ public class ToolInventoryTests
     [TestCase("listPullRequests")]
     [TestCase("getQualityGateStatus")]
     [TestCase("getAnalysisStatus")]
+    [TestCase("waitForAnalysis")]
     [TestCase("searchIssues")]
     [TestCase("summarizeIssues")]
     [TestCase("getIssue")]

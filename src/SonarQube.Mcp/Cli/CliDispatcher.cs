@@ -41,7 +41,7 @@ internal static class CliDispatcher
            SONARQUBE_URL                  Base URL (default https://sonarcloud.io). Only SonarQube
                                           Cloud hosts are accepted.
            SONARQUBE_MCP_DEFAULT_PROJECT  Makes the projectKey tool parameter optional.
-           SONARQUBE_MCP_READ_ONLY        1 to register only the eighteen read tools.
+           SONARQUBE_MCP_READ_ONLY        1 to register only the nineteen read tools.
            SONARQUBE_MCP_SKILLS           off to stop serving the shipped skill over MCP (default on).
            SONARQUBE_MCP_LOG_LEVEL        Trace|Debug|Information|Warning|Error|Critical|None
                                           (default Information). Logs go to stderr.

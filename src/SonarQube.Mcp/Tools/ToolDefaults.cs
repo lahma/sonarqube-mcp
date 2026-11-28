@@ -462,6 +462,32 @@ internal static class ToolDefaults
         return normalized is "." ? string.Empty : normalized;
     }
 
+    /// <summary>
+    /// Validates the commit <c>waitForAnalysis</c> waits for: a full SHA or a prefix of at least seven
+    /// hex characters, returned in lower case.
+    /// </summary>
+    /// <remarks>
+    /// Refused before any request because a commit is only ever matched as a prefix of the SHA
+    /// SonarQube recorded: <c>HEAD</c>, a branch name or a tag would match nothing, and the wait would
+    /// spend its whole bound reporting that the commit has not been analysed yet. Seven is git's own
+    /// shortest abbreviation; sixty-four is a SHA-256 object name.
+    /// </remarks>
+    /// <exception cref="McpException">The value is not a commit SHA or a long enough prefix of one.</exception>
+    internal static string ResolveCommit(string? commit)
+    {
+        var resolved = commit?.Trim() ?? string.Empty;
+
+        if (resolved.Length is >= 7 and <= 64 && resolved.All(char.IsAsciiHexDigit))
+        {
+            return resolved.ToLowerInvariant();
+        }
+
+        throw new McpException(
+            "commit must be a commit SHA - the full value `git rev-parse HEAD` prints, or a prefix of at least 7 " +
+            "of its hex characters - and '" + resolved + "' is not one. A branch name, a tag or HEAD itself is " +
+            "not accepted: SonarQube records the SHA an analysis ran on, and that is what the wait compares.");
+    }
+
     /// <summary>Validates the branch/pull-request pair and bundles it.</summary>
     /// <exception cref="McpException">Both were supplied.</exception>
     internal static AnalysisScope ResolveScope(string? branch, string? pullRequest)

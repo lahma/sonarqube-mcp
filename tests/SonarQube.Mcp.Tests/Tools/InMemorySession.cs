@@ -44,11 +44,16 @@ internal sealed class InMemorySession : IAsyncDisposable
     /// The HTTP stub the tools reach SonarQube through, for a test whose call must return data. Left
     /// out, the production client stays registered, which suits a call that never leaves the process.
     /// </param>
+    /// <param name="clock">
+    /// The clock the tools wait on, for a test of <c>waitForAnalysis</c> whose minutes must pass
+    /// without real time. Left out, the server keeps the system clock.
+    /// </param>
     internal static async Task<InMemorySession> StartAsync(
         SonarQubeMcpOptions options,
         CancellationToken cancellationToken,
         McpClientOptions? clientOptions = null,
-        HttpMessageHandler? transport = null)
+        HttpMessageHandler? transport = null,
+        TimeProvider? clock = null)
     {
         var toServer = new Pipe();
         var toClient = new Pipe();
@@ -62,6 +67,11 @@ internal sealed class InMemorySession : IAsyncDisposable
             // The container resolves the last registration, so this replaces the production client
             // and leaves the rest of AddServer's registration as it is.
             services.AddSingleton(_ => TestClient.Create(transport, options: options));
+        }
+
+        if (clock is not null)
+        {
+            services.AddSingleton(clock);
         }
 
         var provider = services.BuildServiceProvider();
