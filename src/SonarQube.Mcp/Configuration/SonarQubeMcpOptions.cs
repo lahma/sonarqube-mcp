@@ -11,18 +11,18 @@ namespace SonarQube.Mcp.Configuration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <see cref="FromEnvironment()"/> never throws. A malformed number, log level or base URL falls
-/// back to the documented default, because failing startup over a typo would leave the MCP client
-/// with a dead server and no way to see why — stdout is the protocol channel, so there is nowhere
-/// to complain. Anything genuinely unusable (a missing token) surfaces on first use as an
-/// actionable error instead.
+/// <see cref="FromEnvironment()"/> never throws. A malformed or out-of-range flag, number, log
+/// level or base URL falls back to the documented default, because failing startup over a typo
+/// would leave the MCP client with a dead server and no way to see why — stdout is the protocol
+/// channel, so there is nowhere to complain. Anything genuinely unusable (a missing token) surfaces
+/// on first use as an actionable error instead.
 /// </para>
 /// <para>
-/// The one rejection worth telling the user about — a <c>SONARQUBE_URL</c> that is not an allowed
-/// SonarQube Cloud origin — is recorded in <see cref="RejectedBaseUrl"/> rather than logged here,
-/// because this type is constructed before the logging pipeline exists. <c>McpServerSetup</c> logs
-/// it to stderr at the first moment a logger is available, which also makes the rejection
-/// observable in a test without capturing console output.
+/// Every such fallback is recorded in <see cref="RejectedValues"/> rather than logged here, because
+/// this type is constructed before the logging pipeline exists (D12). <c>McpServerSetup</c> logs each
+/// to stderr at the first moment a logger is available and <c>status</c> lists them, which also makes
+/// a rejection observable in a test without capturing console output. Only a variable this type
+/// parses can be rejected; <see cref="RejectedValue"/> says why that keeps the token out of them.
 /// </para>
 /// </remarks>
 internal sealed record SonarQubeMcpOptions
@@ -116,11 +116,10 @@ internal sealed record SonarQubeMcpOptions
     internal Uri BaseUrl { get; init; } = DefaultBaseUrl;
 
     /// <summary>
-    /// The <c>SONARQUBE_URL</c> value that was rejected, or <see langword="null"/> when the variable
-    /// was unset or accepted. Purely diagnostic: <see cref="BaseUrl"/> already fell back to
-    /// <see cref="DefaultBaseUrl"/>.
+    /// Every value the server could not use, in the order the variables are documented. Purely
+    /// diagnostic: every other property has already fallen back.
     /// </summary>
-    internal string? RejectedBaseUrl { get; init; }
+    internal IReadOnlyList<RejectedValue> RejectedValues { get; init; } = [];
 
     /// <summary>
     /// <c>SONARQUBE_MCP_DEFAULT_PROJECT</c> — makes the <c>projectKey</c> tool parameter optional.
@@ -182,36 +181,74 @@ internal sealed record SonarQubeMcpOptions
     {
         ArgumentNullException.ThrowIfNull(read);
 
-        var maxPageSize = ReadInt32(read, "SONARQUBE_MCP_MAX_PAGE_SIZE", DefaultMaxPageSize, 1, PageSizeLimit);
-        var defaultPageSize = ReadInt32(read, "SONARQUBE_MCP_DEFAULT_PAGE_SIZE", DefaultDefaultPageSize, 1, PageSizeLimit);
+        // In the order the variables are documented, which is the order their rejections are
+        // reported in.
+        var rejected = new List<RejectedValue>();
 
-        var rawBaseUrl = ReadConfigured(read, "SONARQUBE_URL");
         var token = ReadConfiguredWithSource(read, "SONARQUBE_TOKEN");
-        var baseUrl = TryParseBaseUrl(rawBaseUrl);
+        var organization = ReadConfigured(read, "SONARQUBE_ORG");
+        var baseUrl = ReadBaseUrl(read, rejected);
+        var defaultProject = ReadConfigured(read, "SONARQUBE_MCP_DEFAULT_PROJECT");
+        var readOnly = ReadBoolean(read, "SONARQUBE_MCP_READ_ONLY", defaultValue: false, rejected);
+
+        // Layered like the read-only flag, so the value the plugin fixes (D34) wins over the
+        // environment it is launched in.
+        var serveSkills = ReadBoolean(read, "SONARQUBE_MCP_SKILLS", defaultValue: true, rejected);
+        var logLevel = ReadLogLevel(read, "SONARQUBE_MCP_LOG_LEVEL", DefaultLogLevel, rejected);
+        var maxPageSize = ReadInt32(read, "SONARQUBE_MCP_MAX_PAGE_SIZE", DefaultMaxPageSize, 1, PageSizeLimit, rejected);
+        var defaultPageSize = ReadDefaultPageSize(read, maxPageSize, rejected);
+        var maxSourceLines = ReadInt32(read, "SONARQUBE_MCP_MAX_SOURCE_LINES", DefaultMaxSourceLines, 1, 20_000, rejected);
+        var httpTimeoutSeconds = ReadInt32(
+            read,
+            "SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS",
+            DefaultHttpTimeoutSeconds,
+            5,
+            600,
+            rejected);
 
         return new SonarQubeMcpOptions
         {
-            Token = token.Value,
-            TokenVariable = token.Source,
-            Organization = ReadConfigured(read, "SONARQUBE_ORG"),
-            BaseUrl = baseUrl ?? DefaultBaseUrl,
-            RejectedBaseUrl = baseUrl is null ? rawBaseUrl : null,
-            DefaultProject = ReadConfigured(read, "SONARQUBE_MCP_DEFAULT_PROJECT"),
-            ReadOnly = ReadBoolean(Layered(read), "SONARQUBE_MCP_READ_ONLY", defaultValue: false),
-
-            // Layered like the read-only flag, so the value the plugin fixes (D34) wins over the
-            // environment it is launched in.
-            ServeSkills = ReadBoolean(Layered(read), "SONARQUBE_MCP_SKILLS", defaultValue: true),
-            LogLevel = ReadLogLevel(read, "SONARQUBE_MCP_LOG_LEVEL", DefaultLogLevel),
+            Token = token?.Value,
+            TokenVariable = token?.Variable,
+            Organization = organization,
+            BaseUrl = baseUrl,
+            DefaultProject = defaultProject,
+            ReadOnly = readOnly,
+            ServeSkills = serveSkills,
+            LogLevel = logLevel,
             MaxPageSize = maxPageSize,
-
-            // Re-clamped rather than read against a bound that is not known yet: the two variables
-            // are independent, and SONARQUBE_MCP_MAX_PAGE_SIZE=10 alone must not leave the default
-            // at 50 and every omitted pageSize silently above the configured ceiling.
-            DefaultPageSize = Math.Min(defaultPageSize, maxPageSize),
-            MaxSourceLines = ReadInt32(read, "SONARQUBE_MCP_MAX_SOURCE_LINES", DefaultMaxSourceLines, 1, 20_000),
-            HttpTimeoutSeconds = ReadInt32(read, "SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS", DefaultHttpTimeoutSeconds, 5, 600),
+            DefaultPageSize = defaultPageSize,
+            MaxSourceLines = maxSourceLines,
+            HttpTimeoutSeconds = httpTimeoutSeconds,
+            RejectedValues = [.. rejected],
         };
+    }
+
+    /// <summary>
+    /// Reads <c>SONARQUBE_URL</c>, falling back to <see cref="DefaultBaseUrl"/> for a value the
+    /// allowlist refuses, and records the refusal with the URL's user-info masked.
+    /// </summary>
+    /// <param name="read">The environment reader.</param>
+    /// <param name="rejected">Where a refused value is recorded.</param>
+    private static Uri ReadBaseUrl(Func<string, string?> read, List<RejectedValue> rejected)
+    {
+        if (ReadConfiguredWithSource(read, "SONARQUBE_URL") is not { } setting)
+        {
+            return DefaultBaseUrl;
+        }
+
+        if (TryParseBaseUrl(setting.Value) is { } baseUrl)
+        {
+            return baseUrl;
+        }
+
+        rejected.Add(new RejectedValue(
+            setting.Variable,
+            MaskUserInfo(setting.Value),
+            "an https URL on a SonarQube Cloud host (" + string.Join(", ", AllowedHosts) + ")",
+            DefaultBaseUrl.AbsoluteUri.TrimEnd('/')));
+
+        return DefaultBaseUrl;
     }
 
     /// <summary>
@@ -232,13 +269,8 @@ internal sealed record SonarQubeMcpOptions
     /// speak.
     /// </para>
     /// </remarks>
-    private static Uri? TryParseBaseUrl(string? raw)
+    private static Uri? TryParseBaseUrl(string raw)
     {
-        if (raw is null)
-        {
-            return null;
-        }
-
         if (!Uri.TryCreate(raw, UriKind.Absolute, out var uri))
         {
             return null;
@@ -275,7 +307,34 @@ internal sealed record SonarQubeMcpOptions
         return new Uri(uri.GetLeftPart(UriPartial.Authority) + "/", UriKind.Absolute);
     }
 
-    /// <summary>Trims and normalises an unset or all-whitespace variable to <see langword="null"/>.</summary>
+    /// <summary>
+    /// A refused <c>SONARQUBE_URL</c> as it may be echoed: what lies between the scheme and the last
+    /// <c>@</c> ahead of any query or fragment is user-info, the one place a URL carries a credential,
+    /// and it becomes <c>***</c>.
+    /// </summary>
+    /// <remarks>
+    /// Done on the text rather than through <see cref="Uri"/>, because the value was refused and need
+    /// not parse at all. An <c>@</c> in a path masks more than it has to, which costs a refused value
+    /// some of its use in a diagnosis and nothing else.
+    /// </remarks>
+    /// <param name="raw">The refused value, trimmed.</param>
+    private static string MaskUserInfo(string raw)
+    {
+        var end = raw.AsSpan().IndexOfAny('?', '#');
+        var head = end < 0 ? raw.AsSpan() : raw.AsSpan(0, end);
+        var at = head.LastIndexOf('@');
+
+        if (at < 0)
+        {
+            return raw;
+        }
+
+        var scheme = head[..at].IndexOf("://", StringComparison.Ordinal);
+        var start = scheme < 0 ? 0 : scheme + 3;
+
+        return string.Concat(raw.AsSpan(0, start), "***", raw.AsSpan(at));
+    }
+
     /// <summary>
     /// Reads a variable the Claude Code plugin manifest also writes, preferring the plugin's value
     /// and falling back to the plain name when the plugin left it blank.
@@ -287,86 +346,173 @@ internal sealed record SonarQubeMcpOptions
     /// <param name="read">The environment reader.</param>
     /// <param name="name">The plain variable name, which is also the option's suffix.</param>
     private static string? ReadConfigured(Func<string, string?> read, string name) =>
-        ReadConfiguredWithSource(read, name).Value;
+        ReadConfiguredWithSource(read, name)?.Value;
 
     /// <summary>
     /// The same read, reporting <em>which</em> variable supplied the value.
     /// </summary>
     /// <remarks>
-    /// Only the token needs this, and it needs it because the failure this whole layer exists to
+    /// The variable matters wherever it is reported, because the failure this whole layer exists to
     /// prevent is invisible: <c>sonarqube-mcp status</c> saying "set" without saying where from is
-    /// exactly the report that made the original clobber take an afternoon to find.
+    /// exactly the report that made the original clobber take an afternoon to find. So the token
+    /// reports it, and so does every rejected value read through this layer, which names the
+    /// variable the user has to change.
     /// </remarks>
     /// <param name="read">The environment reader.</param>
     /// <param name="name">The plain variable name.</param>
-    private static (string? Value, string? Source) ReadConfiguredWithSource(Func<string, string?> read, string name)
-    {
-        if (ReadString(read, PluginOptionPrefix + name) is { } fromPlugin)
-        {
-            return (fromPlugin, PluginOptionPrefix + name);
-        }
-
-        return ReadString(read, name) is { } plain ? (plain, name) : (null, null);
-    }
+    private static Setting? ReadConfiguredWithSource(Func<string, string?> read, string name) =>
+        ReadPlain(read, PluginOptionPrefix + name) ?? ReadPlain(read, name);
 
     /// <summary>
-    /// Wraps an environment reader so that any name resolves through the plugin-option layer first.
+    /// Reads one variable by its own name. The variables only read this way are not mapped by the
+    /// plugin manifest.
     /// </summary>
-    /// <remarks>
-    /// Used for the parsed readers, which take a name rather than a value and would otherwise each
-    /// need their own two-step. <see cref="ReadInt32"/>'s variables are not mapped by the manifest,
-    /// so only <see cref="ReadBoolean"/> needs it today.
-    /// </remarks>
     /// <param name="read">The environment reader.</param>
-    private static Func<string, string?> Layered(Func<string, string?> read) =>
-        name => ReadString(read, PluginOptionPrefix + name) ?? read(name);
+    /// <param name="name">The variable name.</param>
+    private static Setting? ReadPlain(Func<string, string?> read, string name) =>
+        ReadString(read, name) is { } value ? new Setting(value, name) : null;
 
+    /// <summary>Trims and normalises an unset or all-whitespace variable to <see langword="null"/>.</summary>
     private static string? ReadString(Func<string, string?> read, string name)
     {
         var raw = read(name);
         return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
     }
 
-    /// <summary>Parses an integer, falling back to <paramref name="defaultValue"/> when unparsable or out of range.</summary>
-    private static int ReadInt32(Func<string, string?> read, string name, int defaultValue, int min, int max)
-    {
-        var raw = ReadString(read, name);
+    /// <summary>
+    /// Parses an integer, falling back to <paramref name="defaultValue"/> when unparsable or out of
+    /// range, and recording the fallback.
+    /// </summary>
+    private static int ReadInt32(
+        Func<string, string?> read,
+        string name,
+        int defaultValue,
+        int min,
+        int max,
+        List<RejectedValue> rejected) =>
+        ParseInt32(ReadPlain(read, name), defaultValue, min, max, rejected);
 
-        if (raw is null || !int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+    private static int ParseInt32(Setting? setting, int defaultValue, int min, int max, List<RejectedValue> rejected)
+    {
+        if (setting is not { } set)
         {
             return defaultValue;
         }
 
-        return value < min || value > max ? defaultValue : value;
+        if (int.TryParse(set.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+            && value >= min
+            && value <= max)
+        {
+            return value;
+        }
+
+        rejected.Add(new RejectedValue(
+            set.Variable,
+            set.Value,
+            string.Create(CultureInfo.InvariantCulture, $"a whole number from {min} to {max}"),
+            defaultValue.ToString(CultureInfo.InvariantCulture)));
+
+        return defaultValue;
     }
 
     /// <summary>
-    /// Parses a boolean flag. <c>1/true/yes/on</c> and <c>0/false/no/off</c> are accepted (either
-    /// case); anything else falls back to <paramref name="defaultValue"/>.
+    /// Reads <c>SONARQUBE_MCP_DEFAULT_PAGE_SIZE</c>, which is never greater than
+    /// <paramref name="maxPageSize"/>.
     /// </summary>
-    private static bool ReadBoolean(Func<string, string?> read, string name, bool defaultValue)
+    /// <remarks>
+    /// Clamped rather than read against a bound that is not known yet: the two variables are
+    /// independent, and <c>SONARQUBE_MCP_MAX_PAGE_SIZE=10</c> alone must not leave the default at 50
+    /// and every omitted <c>pageSize</c> silently above the configured ceiling. A default nobody set
+    /// is clamped without a word; a value that was set above the ceiling is reported, because the
+    /// value used is not the one set.
+    /// </remarks>
+    /// <param name="read">The environment reader.</param>
+    /// <param name="maxPageSize">The ceiling in effect.</param>
+    /// <param name="rejected">Where a fallback or a clamp is recorded.</param>
+    private static int ReadDefaultPageSize(Func<string, string?> read, int maxPageSize, List<RejectedValue> rejected)
     {
-        var raw = ReadString(read, name);
+        var setting = ReadPlain(read, "SONARQUBE_MCP_DEFAULT_PAGE_SIZE");
+        var value = ParseInt32(setting, Math.Min(DefaultDefaultPageSize, maxPageSize), 1, PageSizeLimit, rejected);
 
-        return raw?.ToUpperInvariant() switch
+        if (value <= maxPageSize)
         {
-            "1" or "TRUE" or "YES" or "ON" => true,
-            "0" or "FALSE" or "NO" or "OFF" => false,
-            _ => defaultValue,
-        };
+            return value;
+        }
+
+        // Only a value that was set can be above the ceiling: the fallback is clamped already.
+        if (setting is { } set)
+        {
+            rejected.Add(new RejectedValue(
+                set.Variable,
+                set.Value,
+                string.Create(CultureInfo.InvariantCulture, $"within SONARQUBE_MCP_MAX_PAGE_SIZE ({maxPageSize})"),
+                maxPageSize.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        return maxPageSize;
     }
 
-    /// <summary>Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, falling back to the default.</summary>
-    private static LogLevel ReadLogLevel(Func<string, string?> read, string name, LogLevel defaultValue)
+    /// <summary>
+    /// Parses a boolean flag through the plugin-option layer. <c>1/true/yes/on</c> and
+    /// <c>0/false/no/off</c> are accepted (either case); anything else falls back to
+    /// <paramref name="defaultValue"/> and is recorded.
+    /// </summary>
+    private static bool ReadBoolean(Func<string, string?> read, string name, bool defaultValue, List<RejectedValue> rejected)
     {
-        var raw = ReadString(read, name);
-
-        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42".
-        if (raw is null || !Enum.TryParse<LogLevel>(raw, ignoreCase: true, out var level) || !Enum.IsDefined(level))
+        if (ReadConfiguredWithSource(read, name) is not { } setting)
         {
             return defaultValue;
         }
 
-        return level;
+        bool? value = setting.Value.ToUpperInvariant() switch
+        {
+            "1" or "TRUE" or "YES" or "ON" => true,
+            "0" or "FALSE" or "NO" or "OFF" => false,
+            _ => null,
+        };
+
+        if (value is { } flag)
+        {
+            return flag;
+        }
+
+        rejected.Add(new RejectedValue(
+            setting.Variable,
+            setting.Value,
+            "one of 1, true, yes, on, 0, false, no or off",
+            defaultValue ? "on" : "off"));
+
+        return defaultValue;
     }
+
+    /// <summary>
+    /// Parses a <see cref="Microsoft.Extensions.Logging.LogLevel"/> name, falling back to the default
+    /// and recording the fallback.
+    /// </summary>
+    private static LogLevel ReadLogLevel(Func<string, string?> read, string name, LogLevel defaultValue, List<RejectedValue> rejected)
+    {
+        if (ReadPlain(read, name) is not { } setting)
+        {
+            return defaultValue;
+        }
+
+        // Enum.TryParse also accepts raw numbers, so IsDefined is what actually rejects "42".
+        if (Enum.TryParse<LogLevel>(setting.Value, ignoreCase: true, out var level) && Enum.IsDefined(level))
+        {
+            return level;
+        }
+
+        var names = Enum.GetNames<LogLevel>();
+
+        rejected.Add(new RejectedValue(
+            setting.Variable,
+            setting.Value,
+            "one of " + string.Join(", ", names[..^1]) + " or " + names[^1],
+            defaultValue.ToString()));
+
+        return defaultValue;
+    }
+
+    /// <summary>A non-blank variable's value, trimmed, and the name it was read under.</summary>
+    private readonly record struct Setting(string Value, string Variable);
 }

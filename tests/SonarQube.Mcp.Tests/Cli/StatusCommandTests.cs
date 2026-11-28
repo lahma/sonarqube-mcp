@@ -273,6 +273,7 @@ public class StatusCommandTests
         Assert.That(output, Contains.Substring("Skill over MCP:    on - serves skill://sonarqube-code-quality/SKILL.md").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring(ServerVersion.Name).Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring(ServerVersion.Value).Using(StringComparison.Ordinal));
+        Assert.That(output, !Contains.Substring("was ignored").Using(StringComparison.Ordinal), "Nothing was ignored.");
     }
 
     /// <summary>
@@ -316,6 +317,75 @@ public class StatusCommandTests
         Assert.That(output, Contains.Substring("SONARQUBE_URL was set to 'https://evil.example.com'").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring("it was ignored").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring("Base URL:          https://sonarcloud.io").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// D12: every value the server could not use is listed, under the variable it was read from — the
+    /// plugin's prefixed name included (D31) — with the value it ignored and what it uses instead.
+    /// The server has fallen back on each of them already, and this is where that becomes visible.
+    /// </summary>
+    [Test]
+    public async Task EveryIgnoredValueIsListedWithWhatIsUsedInstead()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = TestClient.CreateAnonymous(handler);
+        var writer = new StringWriter();
+
+        var options = SonarQubeMcpOptions.FromEnvironment(static name => name switch
+        {
+            "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY" => "ture",
+            "SONARQUBE_MCP_READ_ONLY" => "1",
+            "SONARQUBE_MCP_MAX_PAGE_SIZE" => "1000",
+            "SONARQUBE_MCP_LOG_LEVEL" => "Verbose",
+            _ => null,
+        });
+
+        _ = await StatusCommand.RunAsync(options, writer, client, TestContext.CurrentContext.CancellationToken);
+
+        var output = writer.ToString();
+
+        Assert.That(options.RejectedValues, Has.Count.EqualTo(3));
+
+        foreach (var rejected in options.RejectedValues)
+        {
+            Assert.That(output, Contains.Substring("  " + rejected.Message).Using(StringComparison.Ordinal));
+        }
+
+        Assert.That(
+            output,
+            Contains.Substring("CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY was set to 'ture'").Using(StringComparison.Ordinal));
+        Assert.That(output, Contains.Substring("it was ignored, and off is used instead.").Using(StringComparison.Ordinal));
+        Assert.That(output, Contains.Substring("Read-only mode:    off").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// An ignored value is echoed, so it must never carry the token. The token itself is never
+    /// validated and so never ignored; the one parsed variable it could ride in is a URL's user-info,
+    /// which is masked.
+    /// </summary>
+    [Test]
+    public async Task AnIgnoredValueNeverEchoesTheToken()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson("""{"valid":true}""");
+
+        using var client = TestClient.Create(handler);
+        var writer = new StringWriter();
+
+        var options = SonarQubeMcpOptions.FromEnvironment(static name => name switch
+        {
+            "SONARQUBE_TOKEN" => Token,
+            "SONARQUBE_URL" => "https://user:" + Token + "@sonarcloud.io",
+            _ => null,
+        });
+
+        _ = await StatusCommand.RunAsync(options, writer, client, TestContext.CurrentContext.CancellationToken);
+
+        var output = writer.ToString();
+
+        Assert.That(output, Contains.Substring("SONARQUBE_URL was set to 'https://***@sonarcloud.io'").Using(StringComparison.Ordinal));
+        Assert.That(output, !Contains.Substring(Token).Using(StringComparison.Ordinal));
+        Assert.That(output, !Contains.Substring(Token[..8]).Using(StringComparison.Ordinal));
     }
 
     /// <summary>
