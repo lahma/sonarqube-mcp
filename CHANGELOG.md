@@ -15,6 +15,10 @@
 - **A failure to reach SonarQube Cloud is reported as such** - DNS, a refused or reset connection,
   TLS - with the host, what the transport said and the proxy variables, instead of as
   "Unexpected error".
+- **A response whose body stalls after its headers now times out.** It ends at
+  `SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS` with the timeout error, and as one missed poll in
+  `waitForAnalysis`, instead of holding the call until the client or the task gave up: the timeout now
+  bounds the whole request, the body included.
 - **On a pull request, a 404 for a file it did not change now says why:** SonarQube Cloud keeps
   data only for the files a pull request changed, so the message no longer sends the caller to check
   a project key that is right.
