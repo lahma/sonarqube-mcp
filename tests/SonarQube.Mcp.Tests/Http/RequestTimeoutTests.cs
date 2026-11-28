@@ -1,3 +1,5 @@
+using System.Net;
+
 using ModelContextProtocol;
 
 using NUnit.Framework;
@@ -16,12 +18,15 @@ namespace SonarQube.Mcp.Tests.Http;
 /// stamped with a cancelled token of its own — around a <see cref="TimeoutException"/>. Before the
 /// funnel looked for the latter, a slow SonarQube reached the client as a cancellation of a call it
 /// was still waiting on. These tests drive a real <see cref="HttpClient"/> against a transport that
-/// never answers, so the shape asserted on is the runtime's and not a copy of it, with timeouts of a
-/// fraction of a second where the API allows it.
+/// never answers, or whose body stalls after its headers (C22), so the shape asserted on is the
+/// runtime's and not a copy of it, with timeouts of a fraction of a second where the API allows it.
 /// </remarks>
 public sealed class RequestTimeoutTests
 {
     private static readonly TimeSpan ShortTimeout = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>How long a call may take before the test calls it a hang, against a timeout of a second.</summary>
+    private static readonly TimeSpan Hang = TimeSpan.FromSeconds(20);
 
     private static CancellationToken Token => TestContext.CurrentContext.CancellationToken;
 
@@ -62,6 +67,64 @@ public sealed class RequestTimeoutTests
 
         Assert.That(failure!.Message, Does.StartWith("SonarQube Cloud did not answer within").Using(StringComparison.Ordinal));
         Assert.That(transport.Attempts, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// C22: under <c>ResponseHeadersRead</c> <see cref="HttpClient"/>'s clock stops once the headers
+    /// are in, so a body that stalled after its first bytes was read for as long as the connection
+    /// stayed open. The same timeout bounds the body, and the stall ends as an unanswered request
+    /// does: the timeout error, around the shape C20 records. A success's body is read by the
+    /// deserialiser and a failure's by the error snippet, so both reads are driven.
+    /// </summary>
+    [TestCase(HttpStatusCode.OK)]
+    [TestCase(HttpStatusCode.NotFound)]
+    public async Task ABodyThatStallsAfterItsHeadersEndsInTheTimeoutError(HttpStatusCode status)
+    {
+        var body = new StallingBody();
+        using var transport = new StubHttpMessageHandler();
+        transport.Enqueue(_ => body.Respond(status));
+        using var client = TestClient.Create(
+            transport,
+            options: ToolTestHost.CreateOptions() with { HttpTimeoutSeconds = 1 });
+
+        var failure = await Assert.ThrowsAsync<McpException>(() =>
+            ProjectReadTools
+                .GetAnalysisStatusAsync(client, ToolTestHost.CreateOptions(), cancellationToken: Token)
+                .WaitAsync(Hang, Token));
+
+        Assert.That(body.Reads, Is.GreaterThan(1), "The headers arrived and the body's first bytes were read.");
+        Assert.That(failure!.Message, Does.StartWith("SonarQube Cloud did not answer within").Using(StringComparison.Ordinal));
+        Assert.That(failure.InnerException, Is.InstanceOf<TaskCanceledException>());
+        Assert.That(failure.InnerException!.InnerException, Is.InstanceOf<TimeoutException>());
+        Assert.That(ToolErrors.IsTimeout((OperationCanceledException) failure.InnerException, Token), Is.True);
+        Assert.That(transport.Requests, Has.Count.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A caller that gives up while the body is stalled gets its cancellation back, and not the
+    /// timeout: only a bound nobody asked for is one.
+    /// </summary>
+    [Test]
+    public async Task ACallerCancellationDuringAStalledBodyIsStillACancellation()
+    {
+        var body = new StallingBody();
+        using var transport = new StubHttpMessageHandler();
+        transport.Enqueue(_ => body.Respond(HttpStatusCode.OK));
+        using var client = TestClient.Create(transport);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var call = ProjectReadTools.GetAnalysisStatusAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            cancellationToken: cancellation.Token);
+
+        await body.Stalled.WaitAsync(Hang, Token);
+        await cancellation.CancelAsync();
+
+        var thrown = await Assert.CatchAsync<OperationCanceledException>(() => call.WaitAsync(Hang, Token));
+
+        Assert.That(thrown!.InnerException, Is.Not.InstanceOf<TimeoutException>());
+        Assert.That(ToolErrors.IsTimeout(thrown, cancellation.Token), Is.False);
     }
 
     /// <summary>The caller's own cancellation is still the SDK's cancellation path, not an error result.</summary>

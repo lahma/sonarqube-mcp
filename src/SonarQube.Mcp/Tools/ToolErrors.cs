@@ -143,10 +143,11 @@ internal static class ToolErrors
     /// <see cref="TimeoutException"/>, while the caller's own token is not cancelled.
     /// </summary>
     /// <remarks>
-    /// <see cref="HttpClient"/> reports its <see cref="HttpClient.Timeout"/>
-    /// (<c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c>) as a <see cref="TaskCanceledException"/>, and on
-    /// .NET 10 stamps it with a cancelled token of its own, so neither the exception type nor its token
-    /// says whether anybody cancelled. The wrapped <see cref="TimeoutException"/> does, and checking the
+    /// <see cref="HttpClient"/> reports its <see cref="HttpClient.Timeout"/> as a
+    /// <see cref="TaskCanceledException"/>, on .NET 10 stamped with a cancelled token of its own, and
+    /// <c>SonarApiClient</c> rethrows its request deadline (<c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c>,
+    /// C22) in the same shape, so neither the exception type nor its token says whether anybody
+    /// cancelled. The wrapped <see cref="TimeoutException"/> does, and checking the
     /// caller's token as well keeps a cancellation that raced the timeout a cancellation. The one rule
     /// both <see cref="ExecuteAsync"/> and <see cref="FollowUpFailure"/> apply.
     /// </remarks>
