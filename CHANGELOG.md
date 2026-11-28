@@ -1,3 +1,37 @@
+# 1.5.0
+
+- **New: `getDuplications`.** It says what one file's duplicated blocks repeat and where: each
+  duplication's line ranges in the file and its copies in other files, by path. That is the half of
+  a failing duplicated-lines gate condition that `getFileCoverage`'s `duplicatedLines` does not
+  give. At most 100 copies and 500 blocks are listed, and what is left out is counted. 25 tools now,
+  20 of them read-only.
+- **A follow-up request no longer discards an answer.** `transitionIssue` no longer reports an
+  applied transition as an error when the read of the next legal transitions fails, and
+  `setHotspotStatus` no longer reports a recorded status as one when its read-back fails: both
+  answer with what was done and a `note` naming `getIssue` or `getHotspot`. A finished
+  `waitForAnalysis` keeps its outcome when the quality gate cannot be read, and its polling now
+  survives a server error, a `429` that outlasted the retries or a network failure, as it already did
+  a timeout; a `400`, `401`, `403` or `404` still ends the wait.
+- **A failure to reach SonarQube Cloud is reported as such** - DNS, a refused or reset connection,
+  TLS - with the host, what the transport said and the proxy variables, instead of as
+  "Unexpected error".
+- **On a pull request, a 404 for a file it did not change now says why:** SonarQube Cloud keeps
+  data only for the files a pull request changed, so the message no longer sends the caller to check
+  a project key that is right.
+- **`getFileCoverage` no longer reports a range with no coverage data as a file nobody measured.** A
+  window that is not the whole file says no line in the range has coverage data, and points at
+  `getComponentMeasures` with `coverage` for the file.
+- **A configuration value the server cannot use is reported.** A malformed flag, number or log level
+  falls back as before, now with a warning on stderr and a line in `sonarqube-mcp status` naming the
+  variable, the ignored value and what is used instead; before, only `SONARQUBE_URL` was. A rejected
+  URL's user-info is masked.
+- **Fixed: a Maven-style project key with a colon** (`org.apache.jackrabbit:jackrabbit-oak`) gave
+  `getFileCoverage` a wrong path and made `searchHotspots`' file filter match nothing silently.
+- Build: a local Windows build no longer rewrites the generated workflow files and the build schema
+  with CRLF line endings, so the build's "configuration files have changed" warning means a real
+  change again.
+- 1.4.0 was published to nuget.org and GitHub Releases but not to the MCP Registry, which goes from
+  1.3.0 to 1.5.0.
 # 1.4.0
 
 - **New: `waitForAnalysis`.** After a push, it waits until SonarQube has finished analysing that
