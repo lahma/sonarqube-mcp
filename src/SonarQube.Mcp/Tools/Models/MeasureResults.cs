@@ -93,6 +93,19 @@ internal sealed record MeasuresResult
 }
 
 /// <summary>One component in a subtree measure listing.</summary>
+/// <remarks>
+/// <para>
+/// The measures are two maps from metric key to value rather than a list of
+/// <see cref="MeasureValue"/>, because a page multiplies them: a hundred rows of fifteen metrics
+/// spelled <c>{"metric":…,"value":…,"bestValue":…}</c> each were 45% of the result (D35). The D25
+/// rules hold all the same — values are SonarQube's strings with ratings as letters, a new-code value
+/// is never reported as an overall one, and an absent metric is absent, never zero.
+/// </para>
+/// <para>
+/// No file name and no link, unlike getComponentMeasures' one component: the name is the path's last
+/// segment, and an agent opens the file on disk.
+/// </para>
+/// </remarks>
 internal sealed record ComponentMeasures
 {
     /// <summary>The component key.</summary>
@@ -101,17 +114,20 @@ internal sealed record ComponentMeasures
     /// <summary>The project-relative path.</summary>
     public string? Path { get; init; }
 
-    /// <summary>The short name.</summary>
-    public string? Name { get; init; }
-
     /// <summary><c>FIL</c>, <c>UTS</c>, <c>DIR</c> or <c>TRK</c>.</summary>
     public string? Qualifier { get; init; }
 
-    /// <summary>This component's measures.</summary>
-    public IReadOnlyList<MeasureValue> Measures { get; init; } = [];
+    /// <summary>
+    /// Metric key to overall value, for the metrics this component has one for. A metric missing
+    /// here was not measured on this component.
+    /// </summary>
+    public IReadOnlyDictionary<string, string> Values { get; init; } = new Dictionary<string, string>();
 
-    /// <summary>The component's page in SonarQube.</summary>
-    public string? Url { get; init; }
+    /// <summary>
+    /// Metric key to value within the new-code period — where every <c>new_*</c> metric's number is.
+    /// Absent when the component has none.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? NewCodeValues { get; init; }
 }
 
 /// <summary>One page of components with their measures — the "worst files by metric" answer.</summary>
@@ -228,7 +244,18 @@ internal sealed record MetricListResult
     public string? Note { get; init; }
 }
 
-/// <summary>One source line's coverage, duplication and new-code facts. The source text is never returned.</summary>
+/// <summary>
+/// One source line's coverage facts that the result's line lists cannot carry: how often it ran, and
+/// how many of its branches did. The source text is never returned.
+/// </summary>
+/// <remarks>
+/// A line gets an entry only when it has something to add (D35). A line with no coverage data — a
+/// comment, a blank line, a declaration — has nothing, and neither has an uncovered line without
+/// branches: <c>uncoveredLines</c> already says all there is to say about it. Whether a line is new
+/// or duplicated is in <c>newLines</c> and <c>duplicatedLines</c> and is not repeated here. Without
+/// this, the 2,000-line window spent most of its size on entries that said only "not new, not
+/// duplicated", and a brand-new file read whole still passed Claude Code's inline limit.
+/// </remarks>
 internal sealed record FileCoverageLine
 {
     /// <summary>The line number, 1-based.</summary>
@@ -242,12 +269,6 @@ internal sealed record FileCoverageLine
 
     /// <summary>How many of them tests exercised. Fewer than <see cref="Conditions"/> is partial coverage.</summary>
     public int? CoveredConditions { get; init; }
-
-    /// <summary>Whether the line falls inside the new-code period.</summary>
-    public bool? IsNew { get; init; }
-
-    /// <summary>Whether the line is part of a duplicated block.</summary>
-    public bool? Duplicated { get; init; }
 }
 
 /// <summary>
@@ -283,7 +304,11 @@ internal sealed record FileCoverageResult
     /// <summary>Lines belonging to a duplicated block.</summary>
     public IReadOnlyList<int> DuplicatedLines { get; init; } = [];
 
-    /// <summary>Per-line detail for the lines this call returned.</summary>
+    /// <summary>
+    /// Hit and branch counts, for the lines that have more to say than the lists above: every
+    /// branching line among the ones returned, and with <c>onlyUncovered=false</c> every covered line
+    /// too. A line in <c>uncoveredLines</c> with no entry here has no branches.
+    /// </summary>
     public IReadOnlyList<FileCoverageLine> Lines { get; init; } = [];
 
     /// <summary>Says which lines were included and warns when the file has no coverage data at all.</summary>

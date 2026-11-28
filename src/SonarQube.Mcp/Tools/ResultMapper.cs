@@ -85,11 +85,8 @@ internal static class ResultMapper
     /// <summary>Maps one page of components.</summary>
     internal static ComponentListResult Components(
         ComponentsTreeResponseDto response,
-        string project,
-        AnalysisScope scope,
         int requestedPage,
-        int requestedPageSize,
-        string baseUrl)
+        int requestedPageSize)
     {
         ArgumentNullException.ThrowIfNull(response);
 
@@ -102,10 +99,8 @@ internal static class ResultMapper
             {
                 Component = component.Key,
                 Path = component.Path ?? component.LongName,
-                Name = component.Name,
                 Qualifier = component.Qualifier,
                 Language = component.Language,
-                Url = ComponentKeys.ComponentUrl(baseUrl, project, component.Key, scope),
             });
         }
 
@@ -291,15 +286,11 @@ internal static class ResultMapper
             RuleName = RuleName(issue.Rule, ruleNames),
             RuleContext = issue.RuleDescriptionContextKey,
             Message = issue.Message,
-            File = ComponentKeys.PathFor(issue.Component, paths),
+            File = IssueFile(issue, paths),
             Line = issue.Line ?? issue.TextRange?.StartLine,
             EndLine = EndLine(issue),
-            Component = issue.Component,
-            Project = issue.Project,
             IssueStatus = issue.IssueStatus,
             Impacts = Impacts(issue.Impacts),
-            Severity = issue.Severity,
-            Type = issue.Type,
             CleanCodeAttribute = issue.CleanCodeAttribute,
             CleanCodeAttributeCategory = issue.CleanCodeAttributeCategory,
             Tags = issue.Tags ?? [],
@@ -329,15 +320,12 @@ internal static class ResultMapper
             RuleName = RuleName(issue.Rule, ruleNames),
             RuleContext = issue.RuleDescriptionContextKey,
             Message = issue.Message,
-            File = ComponentKeys.PathFor(issue.Component, paths),
+            File = IssueFile(issue, paths),
             Line = issue.Line ?? issue.TextRange?.StartLine,
             EndLine = EndLine(issue),
-            Component = issue.Component,
             Project = issue.Project,
             IssueStatus = issue.IssueStatus,
             Impacts = Impacts(issue.Impacts),
-            Severity = issue.Severity,
-            Type = issue.Type,
             CleanCodeAttribute = issue.CleanCodeAttribute,
             CleanCodeAttributeCategory = issue.CleanCodeAttributeCategory,
             Tags = issue.Tags ?? [],
@@ -642,11 +630,9 @@ internal static class ResultMapper
         MeasuresComponentTreeResponseDto response,
         IReadOnlyList<string> requestedMetrics,
         string? sortByMetric,
-        string project,
         AnalysisScope scope,
         int requestedPage,
-        int requestedPageSize,
-        string baseUrl)
+        int requestedPageSize)
     {
         ArgumentNullException.ThrowIfNull(response);
 
@@ -658,14 +644,31 @@ internal static class ResultMapper
         {
             MeasureFormatting.CollectMetrics(component.Measures, returned);
 
+            // The same formatting as every other measure (D25) - letters for ratings, the new-code
+            // value lifted out of the period - and then split by which of the two it is.
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            Dictionary<string, string>? newCodeValues = null;
+
+            foreach (var measure in MeasureFormatting.Values(component.Measures))
+            {
+                if (measure.Value is { } value)
+                {
+                    values[measure.Metric!] = value;
+                }
+
+                if (measure.NewCodeValue is { } newCodeValue)
+                {
+                    (newCodeValues ??= new Dictionary<string, string>(StringComparer.Ordinal))[measure.Metric!] = newCodeValue;
+                }
+            }
+
             components.Add(new ComponentMeasures
             {
                 Component = component.Key,
                 Path = component.Path ?? component.LongName,
-                Name = component.Name,
                 Qualifier = component.Qualifier,
-                Measures = MeasureFormatting.Values(component.Measures),
-                Url = ComponentKeys.ComponentUrl(baseUrl, project, component.Key, scope),
+                Values = values,
+                NewCodeValues = newCodeValues,
             });
         }
 
@@ -884,9 +887,16 @@ internal static class ResultMapper
                 duplicated.Add(number);
             }
 
-            // The source text is never returned: it arrives as syntax-highlighted HTML, the agent
-            // already has the file, and it would be most of the payload.
-            if (!onlyUncovered || isUncovered || isPartial)
+            // An entry only for a line that has something the lists above cannot say (D35): a hit
+            // count on a covered line, a branch count on a branching one. A line with no coverage
+            // data, or uncovered with no branches, is fully described by the lists already, and so
+            // is whether a line is new or duplicated. The source text is never returned: it arrives
+            // as syntax-highlighted HTML, the agent already has the file, and it would be most of the
+            // payload.
+            var hasBranches = conditions > 0;
+            var wanted = onlyUncovered ? isUncovered || isPartial : hits is not null;
+
+            if (wanted && (hits > 0 || hasBranches))
             {
                 lines.Add(new FileCoverageLine
                 {
@@ -894,8 +904,6 @@ internal static class ResultMapper
                     Hits = hits,
                     Conditions = conditions,
                     CoveredConditions = covered,
-                    IsNew = line.IsNew,
-                    Duplicated = line.Duplicated,
                 });
             }
         }
@@ -1158,7 +1166,6 @@ internal static class ResultMapper
                 locations.Add(new IssueFlowLocation
                 {
                     File = ComponentKeys.PathFor(location.Component, paths),
-                    Component = location.Component,
                     Line = location.TextRange?.StartLine,
                     Message = location.Msg,
                 });
@@ -1180,6 +1187,15 @@ internal static class ResultMapper
                 StartOffset = range.StartOffset,
                 EndOffset = range.EndOffset,
             };
+
+    /// <summary>
+    /// The issue's file path, or nothing for an issue raised on the project itself: the sidecar's
+    /// "path" for a project is its display name, which would read as a file that does not exist.
+    /// </summary>
+    private static string? IssueFile(IssueDto issue, IReadOnlyDictionary<string, string> paths) =>
+        string.IsNullOrEmpty(issue.Component) || string.Equals(issue.Component, issue.Project, StringComparison.Ordinal)
+            ? null
+            : ComponentKeys.PathFor(issue.Component, paths);
 
     /// <summary>The issue's last line, when it covers more than one — otherwise nothing to say.</summary>
     private static int? EndLine(IssueDto issue)
@@ -1608,6 +1624,10 @@ internal static class ResultMapper
     /// <param name="to">Last line read.</param>
     private static string CoverageNote(bool measured, bool clean, bool onlyUncovered, int from, int to)
     {
+        const string CoveredLinesNote =
+            "lines gives the hit and branch counts of every covered or branching line; a line in neither lines " +
+            "nor uncoveredLines has no coverage data, which is a comment, a blank line or a declaration.";
+
         var range = string.Create(CultureInfo.InvariantCulture, $"Lines {from}–{to} were read. ");
 
         if (!measured)
@@ -1624,13 +1644,13 @@ internal static class ResultMapper
                 "Coverage is measured for this file and no line in this range is uncovered or partially " +
                 "covered, so the empty arrays mean covered rather than unmeasured. " +
                 (onlyUncovered
-                    ? "lines is empty for the same reason; pass onlyUncovered=false for every line in the range."
-                    : "lines lists every line in the range.");
+                    ? "lines is empty for the same reason; pass onlyUncovered=false for the hit count of every covered line."
+                    : CoveredLinesNote);
         }
 
         return onlyUncovered
-            ? range + "lines lists only the uncovered and partially covered ones; pass onlyUncovered=false for " +
-              "every line in the range."
-            : range + "lines lists every line in the range.";
+            ? range + "lines gives the branch counts of the uncovered and partially covered lines that branch; " +
+              "pass onlyUncovered=false for the hit counts of covered lines too."
+            : range + CoveredLinesNote;
     }
 }

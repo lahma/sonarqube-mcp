@@ -44,7 +44,7 @@ to audit — treat that as a hard constraint, not a preference.
 6. LF line endings everywhere (`.gitattributes` enforces it). `TreatWarningsAsErrors` is on —
    the compiler and analyzers are the lint step.
 
-## Design decisions (D1–D34)
+## Design decisions (D1–D35)
 
 | # | Decision |
 |---|---|
@@ -69,7 +69,7 @@ to audit — treat that as a hard constraint, not a preference.
 | D19 | **`organization` comes from `SONARQUBE_ORG` and is never a tool parameter.** One organization per server instance is the normal case; a model cannot discover an org key it was not told, and a wrong one is an opaque 400. Two organizations means two server entries in the client configuration, which is one line of JSON. `ToolDefaults.RequireOrganization` throws an `McpException` naming the variable and explaining that it is the `/organizations/{key}` segment of the URL. |
 | D20 | **`projectKey` is optional everywhere, defaulted from `SONARQUBE_MCP_DEFAULT_PROJECT`.** An MCP server is configured per checkout in practice, and the Sonar project key is not guessable from the directory name — pinning it in the environment removes the single most common source of 404s. Neither set is an `McpException` naming the variable and pointing at `listProjects`. |
 | D21 | **`component` accepts a path or a key.** `ToolDefaults.ResolveComponent` takes `src/Widget.cs`, `src\Widget.cs`, `./src/Widget.cs` or the full `proj:src/Widget.cs` and normalises to the key form; `ResolveComponentPath` does the inverse for `searchHotspots`, whose `files` parameter takes the project-relative path (C12). The model has file paths, never component keys, and the failure mode of getting it wrong is an empty result rather than an error. |
-| D22 | **The MQR taxonomy is the only vocabulary at the tool boundary.** `issueStatuses` (`OPEN, CONFIRMED, FALSE_POSITIVE, ACCEPTED, FIXED`), `impactSeverities` (`INFO, LOW, MEDIUM, HIGH, BLOCKER`) and `impactSoftwareQualities` (`MAINTAINABILITY, RELIABILITY, SECURITY`). The legacy spellings a model reaches for — `MINOR`/`MAJOR`/`CRITICAL`, `BUG`/`CODE_SMELL`/`VULNERABILITY`, `REOPENED`/`RESOLVED`/`CLOSED` — are **rejected with the mapping in the message**, not silently translated. Translating would hide which vocabulary the caller is in; the API's own 400 lists the accepted values without saying which one means what was asked for. |
+| D22 | **The MQR taxonomy is the only vocabulary at the tool boundary.** `issueStatuses` (`OPEN, CONFIRMED, FALSE_POSITIVE, ACCEPTED, FIXED`), `impactSeverities` (`INFO, LOW, MEDIUM, HIGH, BLOCKER`) and `impactSoftwareQualities` (`MAINTAINABILITY, RELIABILITY, SECURITY`). The legacy spellings a model reaches for — `MINOR`/`MAJOR`/`CRITICAL`, `BUG`/`CODE_SMELL`/`VULNERABILITY`, `REOPENED`/`RESOLVED`/`CLOSED` — are **rejected with the mapping in the message**, not silently translated. Translating would hide which vocabulary the caller is in; the API's own 400 lists the accepted values without saying which one means what was asked for. An issue comes back in the same vocabulary: `impacts`, and not the legacy `severity` and `type` SonarQube sends beside them (D35). |
 | D23 | **Read-only mode is the absence of a registration.** `SONARQUBE_MCP_READ_ONLY` makes `McpServerSetup.ToolTypesFor` return three tool classes instead of four, so the five write tools never appear in `tools/list`. It is not a check inside a tool: a model must not be able to propose a call the server would then refuse. `SmokeTest`'s second leg is the end-to-end proof. |
 | D24 | **Writes are `application/x-www-form-urlencoded` `ByteArrayContent`**, built by `Http/FormBody.cs` — deliberately not `FormUrlEncodedContent`. `RetryHandler.IsResendable` recognises `ByteArrayContent`, which is exactly what makes a write replayable after a 429. SonarQube rejects a JSON body and ignores query parameters on these endpoints, so this is also the only encoding that works. |
 | D25 | **Measures are strings, absence is not zero, and ratings are letters.** Every measure value arrives as a string, including for `INT` and `PERCENT`; new-code numbers live in `periods[0].value` and never in `value`; a metric with no data is *silently omitted* from the response. `MeasureFormatting` therefore lifts `newCodeValue` out of the period, translates `*_rating` `"1.0"`–`"5.0"` to `A`–`E`, and diffs what was asked for against what came back into `missingMetrics`. A model reading an absent `coverage` as 0% instead of "not measured" draws the opposite conclusion from the truth. What new code *is* comes from the response's own top-level `periods`, reported as `newCodePeriod` (`mode`, `since`, `parameter`), and only a branch has one (C17): a pull request's new code is its diff against its target branch, and a branch with no period has no `new_*` measure at all, so when a `new_*` metric is asked for the result's `note` says which of the two applies rather than leaving the absence to `missingMetrics`. |
@@ -84,6 +84,7 @@ to audit — treat that as a hard constraint, not a preference.
 | D32 | **The SDK and the target framework stay on the LTS line until a measured gain says otherwise.** `global.json` pins the .NET 10 SDK and `TargetFramework` is `net10.0`, through .NET 11 (STS, released 2026-11-10). Measured on 2026-11-18, `net11.0` made the AOT binary 1.9% larger and no faster; it ends support on the same day as .NET 10 (2028-11-14); it raises the platform floor (macOS 15, x86-64-v2); and it would stop the `dnx` package starting where only .NET 10 is installed, because a tool only ever rolls forward. ModelContextProtocol has no `net11.0` build either. The SDK stays too: the .NET 11 SDK would bring back the `NuGet.Frameworks` pin (*Package budget changes*, 2026-11-18) for a compiler and analyzers nothing here uses yet. Move at .NET 12 LTS, when RID-specific AOT tool packages take the `dnx` channel off the user's runtime, or when a .NET 11 feature is actually needed. |
 | D33 | **A call's argument names must be the advertised ones, exactly, or the tool does not run.** The SDK binds arguments by exact name and ignores the rest, so a mis-cased required argument ended as its bare "An error occurred invoking 'getRule'." and a mis-cased optional one (`ProjectKey`, `PullRequest`) was dropped without a word, answering about the default project or the main branch — verified over stdio on ModelContextProtocol 2.2.0 and 2.4.0 alike. `ToolArgumentNames`, a call-tool filter registered in `McpServerSetup.AddServer`, checks every `tools/call` against the input schema `tools/list` published and answers a tool error (`isError`, so the model can retry) naming each unknown name with the one it most likely meant (the same name in another case, then the nearest within two edits, then the one name it is a prefix of), each required argument not passed, and the accepted names. A case-only mismatch is **refused, not bound**: the boundary keeps one spelling, and the refusal names it. |
 | D34 | **The shipped skill is also served over MCP, by hand, and the plugin turns that off.** The server declares the `io.modelcontextprotocol/skills` extension (SEP-2640) and the `resources` capability, answers `skills/list` and `skills/get` with raw request handlers, and serves `skill://sonarqube-code-quality/SKILL.md` through the core SDK's `resources/list` and `resources/read` handlers (`ServedSkill`); an unknown skill or file is -32602. The file is `.claude/skills/sonarqube-code-quality/SKILL.md` itself, embedded from where it lives, so the repository still holds one copy and the binary serves the playbook written for its own tools. That reaches the users who install the server and nothing else — `dnx`, `claude mcp add`, an `.mcp.json`, VS Code: Claude Code loads MCP skills from v2.1.331, only over protocol 2026-07-28, and lists this one as `<server>:sonarqube-code-quality`; VS Code has them on by default since 1.147. `SONARQUBE_MCP_SKILLS=off` (or any false spelling `SONARQUBE_MCP_READ_ONLY` accepts; on by default, and an unrecognised value keeps it on, D12) registers none of it, so neither the extension nor `resources` is declared. The **Claude Code plugin sets it**, because the plugin installs the same file as a plugin skill and the client would otherwise list it twice — and keeps its own `skills` path, because MCP skills are not loaded by `claude -p`, the Agent SDK, Bedrock, Vertex or an API-key login, nor on a Team or Enterprise plan until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"`, under the prefix like the rest of its `env` block; D31 says why a fixed value needs none of that protection and takes the prefix anyway. **Not through the SDK's Skills package**, which served it first: the package registers its files through the SDK's function-based resource binding, and that path alone costs the Native AOT binary 2.3 MB, linked for every user whether or not the skill is served, where the hand-written server costs a few tens of KB (*Package budget changes*, 2026-11-28). Hand-written means owning the answers, so the package stays in the tests and keeps them honest: `ServedSkillOracleTests` holds every 2026-07-28 answer to the one the package gave, recorded before the switch — the single difference is `resources: {}` instead of `{"listChanged": true}`, because the list is one file that never changes — and its client, `SkillVerifier` and frontmatter reader check the rest. The frontmatter reader handles exactly the forms the shipped file uses and refuses anything else, so an edit that needs real YAML fails every test that starts the server instead of serving something a host reads differently. The raw request handlers are experimental (`MCPEXP002`); the warning is suppressed around their one use, so any other experimental API still fails the build. `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
+| D35 | **Results and schemas are sized for the model that reads them.** Measured on 2026-11-28 against `quartznet_quartznet` and `apache_creadur-rat`, and every number below is the larger of a result's text block and its `structuredContent` serialised as a client shows it. *Escaping*: the tool serializer options set `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`. That is safe because the text block is JSON inside a JSON-RPC string that never reaches HTML or a script: the relaxed encoder still escapes `"`, `\` and control characters, and the protocol layer escapes the whole string again for the wire. It shortens the text block — `\u0026` in every URL, `\u2014` for a dash — by 1–3% on most results and 8.7% on `getHotspot`, which is what Codex, Cursor, Gemini CLI, VS Code and other clients hand their model. It gains nothing in Claude Code, which hands its model the decoded `structuredContent`. *Budget*: Claude Code writes a text result over 50,000 characters to a file and gives the model the path, and single-line JSON is unreadable there. So every read tool answers under 50,000, with margin, at its default arguments, and at its default ceiling (100 rows, 15 metrics, the 2,000-line window) either stays under it or declares `_meta["anthropic/maxResultSizeChars"]` (an `[McpMeta]` on the method) set to a bound `ResultBudget` computes: rows × one and a half times the largest live row, plus an envelope — never 500,000 by reflex. `searchIssues` declares 126,000 (100 issues measured 71,581), `listComponentMeasures` 96,000 (100 × 15 measured 54,498), `listPullRequests` 121,000 (it has no paging, so its size is the project's activity: 150 rows, about twice the 78 quartznet keeps) and `getFileCoverage` 165,000 (the largest a 2,000-line window can be; 1,111 real lines measured 7,288). *Shrink first*: rows lost what they restated. An issue drops `component` (the project key, a colon and its `file`, which every `component` argument takes as it is), a search row drops `project`, and both drop the legacy `severity` and `type` (D22). A `listComponents` or `listComponentMeasures` row drops `name` (its path's last segment) and `url`: an agent opens a file on disk, and `getComponentMeasures` and `getFileCoverage` still link one. A `listComponentMeasures` row maps metric keys to `values` and `newCodeValues` instead of a list of `{metric, value, bestValue}`, which was 45% of a 100 × 15 page, with D25 intact. `getFileCoverage`'s `lines` keeps a line only for a hit or branch count, and never repeats `newLines` or `duplicatedLines`: a brand-new 2,000-line file read whole was 50,197 with the flags and is 41,526 without. *Descriptions*: a parameter several tools share takes one `ParameterDescriptions` constant that says only what that parameter needs, and the rule they share — what a project key is, that `branch` and `pullRequest` exclude each other — is `ServerInstructions`' alone. Input-schema descriptions went from 15,529 characters to 10,129 and `tools/list` from 59,660 to 53,894; the instructions stay at 2,303 of the 4,096 Claude Code reads. |
 
 Five tools that could plausibly exist do not, and the reasons are part of the design rather than an
 oversight. They are **v1.1 candidates**, not rejections:
@@ -114,7 +115,9 @@ class. There is exactly **one** `JsonConverter` in the codebase, `SonarDateTimeO
 because SonarQube sends `2026-08-10T20:26:06+0000` and `System.Text.Json`'s reader wants `+HH:mm`.
 And every result record carries a `url` that is **derived, not fetched**: SonarQube returns no web
 link for an issue, hotspot, project or file, but all of them are composable from the base URL, so
-`ComponentKeys` composes them once.
+`ComponentKeys` composes them once. The file rows of `listComponents` and `listComponentMeasures`
+are the exception (D35): an agent opens a file on disk, so a link per row was 15–40% of those
+results for something only `getComponentMeasures` and `getFileCoverage`, which name one file, need.
 
 ## Tool table
 
@@ -207,6 +210,12 @@ nothing checked that it had been, so a new tool silently had no frozen schema.
 7. For a **write** tool only: `Build.cs`'s `WriteToolNames`, which is what the read-only leg of
    `SmokeTest` asserts the absence of. A write tool missing from that array is a write tool the
    read-only mode is never proven to remove.
+
+A read tool whose result can pass 50,000 characters at its default ceiling also declares a bound
+(D35): a constant in `ResultBudget`, the `[McpMeta]` on the method, and a row in
+`ResultBudgetTests`' `Declared` table, which fails on a declaration it does not list. A parameter
+another tool already has takes that tool's `ParameterDescriptions` constant unless it means
+something else there.
 
 A new API *action* additionally needs a row per parameter in `ApiParameterContractTests`'
 `SonarApiParameters.Table` **and** a call in `DriveEveryEndpointAsync` with every optional argument
@@ -502,8 +511,10 @@ reason there are three of them:
   always-loaded part is the frontmatter `description` alone. So it holds the multi-call *order*, the
   recovery moves and the when-not-to-call rules — none of which a schema can carry, because each
   schema sees one tool.
-- **Parameter descriptions** are paid per call, by the model that is already looking at that
-  parameter. Anything that is only true of one argument belongs there and nowhere else.
+- **Parameter descriptions** are paid with each tool's definition, once for every tool that has the
+  parameter, and are read by the model while it fills that parameter in. Anything that is only true
+  of one argument belongs there and nowhere else; what is true of a shared parameter on every tool
+  is said once in `ServerInstructions` instead (D35).
 
 Guidance in the wrong place is not merely untidy: it is either context spent in every session that
 never needed it, or advice that arrives after the mistake. The skill must not restate the schemas or
@@ -666,7 +677,7 @@ src/SonarQube.Mcp/          One production project (D1); AssemblyName sonarqube-
   Tools/                    ProjectReadTools, IssueReadTools, MeasureReadTools, IssueWriteTools,
                             ToolDefaults, ToolErrors, ResultMapper, ComponentKeys,
                             MeasureFormatting, HtmlToText, ServerInstructions, ServedSkill (D34,
-                            the embedded SKILL.md)
+                            the embedded SKILL.md), ParameterDescriptions and ResultBudget (D35)
   Tools/Models/             Result records and SonarToolJsonContext (camelCase)
 tests/SonarQube.Mcp.Tests/  The single test project; internals visible via InternalsVisibleTo
 build/                      The Fallout orchestrator (Build.cs, Build.Publish.cs,
@@ -783,8 +794,7 @@ or by scanning the source tree. Do not delete one to make a change pass:
 - **A call is checked against what was advertised (D33).** `ToolArgumentNamesTests` asserts that every
   tool accepts exactly the argument names its published schema declares and refuses the rest with a
   suggestion, and it serves the production registration (`McpServerSetup.AddServer`) over in-memory
-  pipes to a real `McpClient`: the one test that goes through `tools/call`, and the only proof the
-  filter is registered at all.
+  pipes to a real `McpClient` (`InMemorySession`): the only proof the filter is registered at all.
 - **The binary serves the repository's skill, byte for byte, as the Skills package did (D34).**
   `ServedSkillTests` reads it the way a host does, through the Skills package's client over the
   production registration on 2026-07-28 — `skills/list`, `skills/get`, `resources/read` and
@@ -798,6 +808,12 @@ or by scanning the source tree. Do not delete one to make a change pass:
   `ToolPackageRuntimeIdentifiers` (without `any`) equal to `release.yml`'s matrix, requires the `any`
   fallback, and checks that every leg uploads its package under the `tool-package-` name the publish
   job collects. A runtime in only one of the two lists would first show at release time.
+- **Results stay inside their budget (D35).** `ResultBudgetTests` holds the four
+  `anthropic/maxResultSizeChars` declarations to a frozen table — every other tool declares none —
+  checks that `tools/list` publishes them, and drives each of the four through `InMemorySession`
+  with a response built from captured rows to its default ceiling, measuring the text block and the
+  `structuredContent` alike against the bound the tool publishes. `ResultEscapingTests` asserts over
+  the same path that the text block carries `< > & ' +` and non-ASCII characters as they are.
 
 `SmokeTest` is the end-to-end check the unit tests cannot be: it publishes the Native AOT binary,
 spawns it, and drives real exchanges over stdio on **both protocol revisions**. On 2025-06-18 it runs

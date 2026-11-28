@@ -1,0 +1,324 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+using ModelContextProtocol.Protocol;
+
+using NUnit.Framework;
+
+using SonarQube.Mcp.Tests.Http;
+using SonarQube.Mcp.Tools;
+
+namespace SonarQube.Mcp.Tests.Tools;
+
+/// <summary>
+/// D35's result budget: which tools declare <c>anthropic/maxResultSizeChars</c>, and that a result
+/// at each one's default ceiling, built from captured rows, stays inside what it declares.
+/// </summary>
+/// <remarks>
+/// Every size is the larger of the text block and the <c>structuredContent</c> serialised the way a
+/// client that decodes it shows it — Claude Code hands its model the second, other clients the first.
+/// </remarks>
+public class ResultBudgetTests
+{
+    /// <summary>
+    /// The frozen table: the four tools that can outgrow Claude Code's inline limit at their default
+    /// ceiling, and what each declares. Every other tool declares nothing.
+    /// </summary>
+    private static readonly Dictionary<string, int> Declared = new(StringComparer.Ordinal)
+    {
+        ["searchIssues"] = 126_000,
+        ["listComponentMeasures"] = 96_000,
+        ["listPullRequests"] = 121_000,
+        ["getFileCoverage"] = 165_000,
+    };
+
+    /// <summary>The fifteen metrics a ceiling-sized listComponentMeasures asks for: ten overall, five new-code.</summary>
+    private static readonly string[] FifteenMetrics =
+    [
+        "coverage", "line_coverage", "branch_coverage", "uncovered_lines", "uncovered_conditions",
+        "lines_to_cover", "conditions_to_cover", "cognitive_complexity", "duplicated_lines_density", "sqale_rating",
+        "new_coverage", "new_line_coverage", "new_uncovered_lines", "new_lines_to_cover", "new_violations",
+    ];
+
+    private static IEnumerable<string> ToolNames => ToolTestHost.Tools.Select(tool => tool.ProtocolTool.Name);
+
+    /// <summary>
+    /// What each tool declares, and that a declaration is worth making: above the default, and under
+    /// the 500,000 Claude Code caps it at.
+    /// </summary>
+    [TestCaseSource(nameof(ToolNames))]
+    public void EachToolDeclaresItsBoundOrNone(string name)
+    {
+        var meta = ToolTestHost.Find(name).ProtocolTool.Meta;
+
+        if (Declared.TryGetValue(name, out var bound))
+        {
+            Assert.That(meta?[ResultBudget.MaxResultSizeChars]?.GetValue<int>(), Is.EqualTo(bound));
+            Assert.That(bound, Is.GreaterThan(ResultBudget.InlineLimit).And.LessThan(500_000));
+        }
+        else
+        {
+            Assert.That(meta?.ContainsKey(ResultBudget.MaxResultSizeChars) ?? false, Is.False);
+        }
+    }
+
+    /// <summary>The declaration reaches the client in <c>tools/list</c>, which is where Claude Code reads it.</summary>
+    [Test]
+    public async Task ToolsListPublishesTheDeclaredBounds()
+    {
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+
+        await using var session = await InMemorySession.StartAsync(
+            ToolTestHost.CreateOptions(logLevel: "Warning"), cancellationToken);
+
+        Assert.That(await PublishedBoundsAsync(session, cancellationToken), Is.EquivalentTo(Declared));
+    }
+
+    // ------------------------------------------------------------------ results at the ceiling
+
+    [Test]
+    public async Task AHundredIssuePageStaysInsideItsBound()
+    {
+        var (size, bound) = await MeasureAsync("searchIssues", """{"pageSize":100}""", Issues(100));
+
+        Assert.That(size, Is.LessThanOrEqualTo(bound));
+    }
+
+    /// <summary>The default page, fifty issues, stays under the inline limit with a fifth to spare.</summary>
+    [Test]
+    public async Task TheDefaultIssuePageStaysWellUnderTheInlineLimit()
+    {
+        var (size, _) = await MeasureAsync("searchIssues", "{}", Issues(50));
+
+        Assert.That(size, Is.LessThanOrEqualTo(ResultBudget.InlineLimit * 4 / 5));
+    }
+
+    [Test]
+    public async Task AHundredComponentsOfFifteenMetricsStayInsideTheirBound()
+    {
+        var arguments = new JsonObject
+        {
+            ["pageSize"] = 100,
+            ["metricKeys"] = new JsonArray([.. FifteenMetrics.Select(metric => (JsonNode)metric)]),
+        }.ToJsonString();
+
+        var (size, bound) = await MeasureAsync("listComponentMeasures", arguments, TreeMeasures(100));
+
+        Assert.That(size, Is.LessThanOrEqualTo(bound));
+    }
+
+    [Test]
+    public async Task OneHundredAndFiftyPullRequestsStayInsideTheirBound()
+    {
+        var (size, bound) = await MeasureAsync("listPullRequests", "{}", PullRequests(150));
+
+        Assert.That(size, Is.LessThanOrEqualTo(bound));
+    }
+
+    /// <summary>
+    /// The largest a 2,000-line window can be: every line covered, branching, new and duplicated,
+    /// with six-digit hit counts. This is what the bound is computed from.
+    /// </summary>
+    [Test]
+    public async Task TheLargestTwoThousandLineWindowStaysInsideItsBound()
+    {
+        var (size, bound) = await MeasureAsync(
+            "getFileCoverage",
+            """{"component":"src/A.cs","onlyUncovered":false}""",
+            SourceLines(2_000, number => new JsonObject
+            {
+                ["line"] = number,
+                ["code"] = "<span class=\"k\">return</span> value;",
+                ["lineHits"] = 999_999,
+                ["conditions"] = 99,
+                ["coveredConditions"] = 98,
+                ["isNew"] = true,
+                ["duplicated"] = true,
+            }));
+
+        Assert.That(size, Is.LessThanOrEqualTo(bound));
+    }
+
+    /// <summary>
+    /// A real file read whole, 2,000 lines of it, stays inline without the declaration — even when
+    /// every line is new, which is what a pull request adding the file looks like. The lines repeat
+    /// the live fifteen-line window from <c>apache_creadur-rat</c>, a third of whose lines carry data.
+    /// </summary>
+    [Test]
+    public async Task ABrandNewTwoThousandLineFileReadWholeStaysUnderTheInlineLimit()
+    {
+        var window = JsonNode.Parse(SonarFixtures.Read("sources-lines-with-coverage.json"))!["sources"]!.AsArray();
+
+        var (size, _) = await MeasureAsync(
+            "getFileCoverage",
+            """{"component":"src/A.cs","onlyUncovered":false}""",
+            SourceLines(2_000, number =>
+            {
+                var line = window[(number - 1) % window.Count]!.DeepClone().AsObject();
+                line["line"] = number;
+                line["isNew"] = true;
+                return line;
+            }));
+
+        Assert.That(size, Is.LessThan(ResultBudget.InlineLimit));
+    }
+
+    // ------------------------------------------------------------------ measurement
+
+    /// <summary>
+    /// Calls the tool over the protocol against one stubbed response, and returns the larger of its
+    /// two renderings with the bound the tool publishes: Claude Code's default when it publishes none.
+    /// </summary>
+    private static async Task<(int Size, int Bound)> MeasureAsync(string tool, string arguments, string response)
+    {
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(response);
+
+        await using var session = await InMemorySession.StartAsync(
+            ToolTestHost.CreateOptions(logLevel: "Warning"), cancellationToken, transport: handler);
+
+        using var parsed = JsonDocument.Parse(arguments);
+
+        var result = await session.Client.CallToolAsync(
+            new CallToolRequestParams
+            {
+                Name = tool,
+                Arguments = parsed.RootElement.EnumerateObject().ToDictionary(
+                    property => property.Name, property => property.Value.Clone(), StringComparer.Ordinal),
+            },
+            cancellationToken);
+
+        var text = string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
+
+        Assert.That(result.IsError, Is.Not.True, text);
+        Assert.That(result.StructuredContent, Is.Not.Null);
+
+        var structured = AsAClientShowsIt(result.StructuredContent!.Value).Length;
+        var bound = (await PublishedBoundsAsync(session, cancellationToken)).GetValueOrDefault(tool, ResultBudget.InlineLimit);
+
+        // In the test log, so a bound that is about to be outgrown shows before it fails.
+        await TestContext.Out.WriteLineAsync($"{tool}: text {text.Length}, structuredContent {structured}, bound {bound}");
+
+        return (Math.Max(text.Length, structured), bound);
+    }
+
+    /// <summary>The <c>anthropic/maxResultSizeChars</c> of every tool that declares one, as <c>tools/list</c> publishes it.</summary>
+    private static async Task<Dictionary<string, int>> PublishedBoundsAsync(InMemorySession session, CancellationToken cancellationToken)
+    {
+        var tools = await session.Client.ListToolsAsync(cancellationToken: cancellationToken);
+
+        return tools
+            .Where(tool => tool.ProtocolTool.Meta?.ContainsKey(ResultBudget.MaxResultSizeChars) == true)
+            .ToDictionary(
+                tool => tool.Name,
+                tool => tool.ProtocolTool.Meta![ResultBudget.MaxResultSizeChars]!.GetValue<int>(),
+                StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// The structured result as a client that decodes it renders it: JSON with nothing escaped that
+    /// a JSON string does not require — what JavaScript's <c>JSON.stringify</c> writes.
+    /// </summary>
+    private static string AsAClientShowsIt(JsonElement element)
+    {
+        using var buffer = new MemoryStream();
+
+        using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            element.WriteTo(writer);
+        }
+
+        return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+
+    // ------------------------------------------------------------------ ceiling-sized responses
+
+    /// <summary>The captured issue page, its rows repeated to <paramref name="count"/> with distinct keys.</summary>
+    private static string Issues(int count)
+    {
+        var page = JsonNode.Parse(SonarFixtures.Read("issues-search-page.json"))!.AsObject();
+        page["ps"] = count;
+        page["paging"]!["pageSize"] = count;
+        page["issues"] = Repeat(page["issues"]!.AsArray(), count, (issue, index) => issue["key"] = Key(issue["key"], index));
+
+        return page.ToJsonString();
+    }
+
+    /// <summary>
+    /// The captured coverage ranking — Java paths, the longest in the fixtures — repeated to
+    /// <paramref name="count"/> components, each carrying all fifteen metrics.
+    /// </summary>
+    private static string TreeMeasures(int count)
+    {
+        var page = JsonNode.Parse(SonarFixtures.Read("measures-component-tree-coverage-sorted.json"))!.AsObject();
+        page["paging"]!["pageSize"] = count;
+        page["components"] = Repeat(page["components"]!.AsArray(), count, (component, index) =>
+        {
+            component["key"] = Key(component["key"], index);
+
+            var measures = new JsonArray();
+
+            foreach (var metric in FifteenMetrics)
+            {
+                measures.Add(metric.StartsWith("new_", StringComparison.Ordinal)
+                    ? new JsonObject
+                    {
+                        ["metric"] = metric,
+                        ["periods"] = new JsonArray(new JsonObject { ["index"] = 1, ["value"] = "87.5", ["bestValue"] = false }),
+                    }
+                    : new JsonObject { ["metric"] = metric, ["value"] = "1234.5", ["bestValue"] = false });
+            }
+
+            component["measures"] = measures;
+        });
+
+        return page.ToJsonString();
+    }
+
+    /// <summary>The captured pull-request list, repeated to <paramref name="count"/> with distinct keys.</summary>
+    private static string PullRequests(int count)
+    {
+        var list = JsonNode.Parse(SonarFixtures.Read("project-pull-requests-list.json"))!.AsObject();
+        list["pullRequests"] = Repeat(
+            list["pullRequests"]!.AsArray(),
+            count,
+            (pullRequest, index) => pullRequest["key"] = (10_000 + index).ToString(CultureInfo.InvariantCulture));
+
+        return list.ToJsonString();
+    }
+
+    /// <summary>A <c>sources/lines</c> response of <paramref name="count"/> lines.</summary>
+    private static string SourceLines(int count, Func<int, JsonObject> line)
+    {
+        var sources = new JsonArray();
+
+        for (var number = 1; number <= count; number++)
+        {
+            sources.Add(line(number));
+        }
+
+        return new JsonObject { ["sources"] = sources }.ToJsonString();
+    }
+
+    private static JsonArray Repeat(JsonArray templates, int count, Action<JsonObject, int> vary)
+    {
+        var rows = new JsonArray();
+
+        for (var index = 0; index < count; index++)
+        {
+            var row = templates[index % templates.Count]!.DeepClone().AsObject();
+            vary(row, index);
+            rows.Add(row);
+        }
+
+        return rows;
+    }
+
+    private static string Key(JsonNode? key, int index) =>
+        key!.GetValue<string>() + index.ToString(CultureInfo.InvariantCulture);
+}

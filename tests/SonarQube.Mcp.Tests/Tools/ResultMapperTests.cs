@@ -44,10 +44,18 @@ public class ResultMapperTests
             Assert.That(issue.File!, Does.Not.Contain(':'));
         }
 
-        // The key is still there when the caller needs one back.
-        foreach (var issue in result.Issues)
+        // Nothing restates the path or the scope: component takes the path as it is (D21), the search
+        // named its one project, and the legacy severity and type are outside the vocabulary (D22).
+        using var json = JsonDocument.Parse(JsonSerializer.Serialize(result, ToolTestHost.SerializerOptions));
+
+        foreach (var issue in json.RootElement.GetProperty("issues").EnumerateArray())
         {
-            Assert.That(issue.Component!, Does.Contain(':'));
+            var names = issue.EnumerateObject().Select(property => property.Name).ToArray();
+
+            Assert.That(names, Has.None.EqualTo("component"));
+            Assert.That(names, Has.None.EqualTo("project"));
+            Assert.That(names, Has.None.EqualTo("severity"));
+            Assert.That(names, Has.None.EqualTo("type"));
         }
     }
 

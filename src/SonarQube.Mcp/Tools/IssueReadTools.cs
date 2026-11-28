@@ -59,9 +59,11 @@ internal sealed class IssueReadTools
         Idempotent = true,
         OpenWorld = true,
         UseStructuredContent = true)]
+    [McpMeta(ResultBudget.MaxResultSizeChars, ResultBudget.SearchIssues)]
     [Description(
-        "Searches a project's issues, newest first, and returns each one with its file path, line, message, " +
-        "rule and clean-code impacts. This is the main triage tool. It defaults to issueStatuses " +
+        "Searches a project's issues, newest first, and returns each one with its file, line, message, rule " +
+        "and clean-code impacts; file is the project-relative path, which component takes as it is. This is " +
+        "the main triage tool. It defaults to issueStatuses " +
         "OPEN,CONFIRMED — the work still outstanding — so pass issueStatuses explicitly to see accepted, " +
         "false-positive or fixed issues. Narrow with component (a file or directory), impactSeverities, " +
         "rules or tags rather than paging through everything: only the first 10000 results are reachable. " +
@@ -69,45 +71,45 @@ internal sealed class IssueReadTools
     public static async Task<IssueSearchResult> SearchIssuesAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("Narrow to one file or directory, as either a project-relative path (src/Widget.cs) or a full component key (myorg_myrepo:src/Widget.cs). Omit for the whole project.")]
+        [Description(ParameterDescriptions.IssueComponent)]
         string? component = null,
-        [Description("Analysed branch to search, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to search, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
-        [Description("Which statuses to include: OPEN, CONFIRMED, FALSE_POSITIVE, ACCEPTED, FIXED. Defaults to OPEN,CONFIRMED, which is the outstanding work.")]
+        [Description(ParameterDescriptions.IssueStatuses)]
         string[]? issueStatuses = null,
-        [Description("Clean-code severities to include: INFO, LOW, MEDIUM, HIGH, BLOCKER. The old MINOR/MAJOR/CRITICAL names are not accepted - they map to LOW/MEDIUM/HIGH.")]
+        [Description(ParameterDescriptions.ImpactSeverities)]
         string[]? impactSeverities = null,
-        [Description("Software qualities to include: MAINTAINABILITY, RELIABILITY, SECURITY. This replaces the old issue types - CODE_SMELL is MAINTAINABILITY, BUG is RELIABILITY, VULNERABILITY is SECURITY.")]
+        [Description(ParameterDescriptions.ImpactSoftwareQualities)]
         string[]? impactSoftwareQualities = null,
-        [Description("Rule keys to include, spelled repository:rule (csharpsquid:S2259). Use it to find every occurrence of a rule getRule explained.")]
+        [Description(ParameterDescriptions.Rules)]
         string[]? rules = null,
-        [Description("Issue tags to include, for example \"cwe\" or \"performance\".")]
+        [Description(ParameterDescriptions.Tags)]
         string[]? tags = null,
-        [Description("Language keys to include, for example cs, java, js, py.")]
+        [Description(ParameterDescriptions.Languages)]
         string[]? languages = null,
-        [Description("Assignee logins to include. __me__ means the account the configured token belongs to.")]
+        [Description(ParameterDescriptions.Assignees)]
         string[]? assignees = null,
-        [Description("SCM authors to include - the commit identity that wrote the line, usually an email (git config user.email), not a SonarQube login. Needs a token: anonymous requests are not told authors.")]
+        [Description(ParameterDescriptions.Authors)]
         string[]? authors = null,
-        [Description("Only issues created on or after this date: YYYY-MM-DD or a full ISO datetime. Mutually exclusive with createdInLast.")]
+        [Description(ParameterDescriptions.CreatedAfter)]
         string? createdAfter = null,
-        [Description("Only issues created within this window ending now: a number followed by d, w, m or y (7d, 2w, 1m, 1y). Mutually exclusive with createdAfter.")]
+        [Description(ParameterDescriptions.CreatedInLast)]
         string? createdInLast = null,
-        [Description("Only issues on code inside the project's new-code period. This is the same code a quality gate judges.")]
+        [Description(ParameterDescriptions.InNewCodePeriod)]
         bool? inNewCodePeriod = null,
-        [Description("true keeps only the issues SonarQube itself classifies as fixable by an AI agent. The classification is SonarQube's and undocumented; false is the same as omitting it.")]
+        [Description(ParameterDescriptions.FixableByAgent)]
         bool? fixableByAgent = null,
         [Description("Sort field: CREATION_DATE, UPDATE_DATE, CLOSE_DATE, SEVERITY, STATUS, ASSIGNEE, FILE_LINE. Defaults to CREATION_DATE.")]
         string? sortBy = null,
         [Description("Sort ascending. Defaults to false, which puts the newest (or worst) issues first.")]
         bool ascending = false,
-        [Description("1-based page number. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Issues per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -175,13 +177,13 @@ internal sealed class IssueReadTools
     public static async Task<IssueDetail> GetIssueAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The issue key, as searchIssues reports it (for example AZ_xePOumT_q4T_1FWf8).")]
+        [Description(ParameterDescriptions.IssueKey)]
         string issueKey,
-        [Description("The Sonar project key the issue belongs to. Optional on the main branch and when SONARQUBE_MCP_DEFAULT_PROJECT is set; required whenever branch or pullRequest is given, because SonarQube only applies those to a key lookup when the project is named too.")]
+        [Description("The project the issue belongs to; defaults to SONARQUBE_MCP_DEFAULT_PROJECT. Required with branch or pullRequest, which SonarQube ignores on a key lookup that names no project.")]
         string? projectKey = null,
-        [Description("The branch the issue is on, when it is not on the main branch. Mutually exclusive with pullRequest. Pass projectKey with it.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("The pull request the issue is on, as the SCM number in a string. Mutually exclusive with branch. Pass projectKey with it.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
         CancellationToken cancellationToken = default)
     {
@@ -317,9 +319,9 @@ internal sealed class IssueReadTools
     public static async Task<HotspotSearchResult> SearchHotspotsAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("Narrow to one file, as either a project-relative path (src/Widget.cs) or a full component key (myorg_myrepo:src/Widget.cs). Omit for the whole project.")]
+        [Description("File to narrow to: " + ParameterDescriptions.ComponentForms + ".")]
         string? component = null,
         [Description("Review status to include: TO_REVIEW or REVIEWED. Omit for both.")]
         string? status = null,
@@ -329,13 +331,13 @@ internal sealed class IssueReadTools
         bool? onlyMine = null,
         [Description("Only hotspots on code inside the project's new-code period.")]
         bool? inNewCodePeriod = null,
-        [Description("Analysed branch to search, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to search, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
-        [Description("1-based page number. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Hotspots per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -390,7 +392,7 @@ internal sealed class IssueReadTools
     public static async Task<HotspotDetail> GetHotspotAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The hotspot key, as searchHotspots reports it. Hotspots and issues have separate keys.")]
+        [Description(ParameterDescriptions.HotspotKey + " Hotspots and issues have separate keys.")]
         string hotspotKey,
         CancellationToken cancellationToken = default)
     {
@@ -430,39 +432,39 @@ internal sealed class IssueReadTools
     public static async Task<IssueSummaryResult> SummarizeIssuesAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("Narrow to one file or directory, as either a project-relative path (src/Widget.cs) or a full component key. Omit for the whole project.")]
+        [Description(ParameterDescriptions.IssueComponent)]
         string? component = null,
-        [Description("Analysed branch to summarize, spelled as listBranches reports it. Mutually exclusive with pullRequest.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to summarize, as the SCM number in a string (\"3266\"). Mutually exclusive with branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
         [Description("What to group the counts by: rules, files, directories, tags, languages, assignees, authors, issueStatuses, impactSeverities, impactSoftwareQualities, cleanCodeAttributeCategories, or the security standards owaspTop10-2021, cwe and sonarsourceSecurity. Defaults to impactSeverities, rules and files.")]
         string[]? groupBy = null,
-        [Description("Which statuses to count: OPEN, CONFIRMED, FALSE_POSITIVE, ACCEPTED, FIXED. Defaults to OPEN,CONFIRMED, which is the outstanding work.")]
+        [Description(ParameterDescriptions.IssueStatuses)]
         string[]? issueStatuses = null,
-        [Description("Clean-code severities to count: INFO, LOW, MEDIUM, HIGH, BLOCKER. The old MINOR/MAJOR/CRITICAL names are not accepted.")]
+        [Description(ParameterDescriptions.ImpactSeverities)]
         string[]? impactSeverities = null,
-        [Description("Software qualities to count: MAINTAINABILITY, RELIABILITY, SECURITY. This replaces the old issue types.")]
+        [Description(ParameterDescriptions.ImpactSoftwareQualities)]
         string[]? impactSoftwareQualities = null,
-        [Description("Rule keys to count, spelled repository:rule (csharpsquid:S2259).")]
+        [Description(ParameterDescriptions.Rules)]
         string[]? rules = null,
-        [Description("Issue tags to count, for example \"cwe\" or \"performance\".")]
+        [Description(ParameterDescriptions.Tags)]
         string[]? tags = null,
-        [Description("Language keys to count, for example cs, java, js, py.")]
+        [Description(ParameterDescriptions.Languages)]
         string[]? languages = null,
-        [Description("Assignee logins to count. __me__ means the account the configured token belongs to.")]
+        [Description(ParameterDescriptions.Assignees)]
         string[]? assignees = null,
-        [Description("SCM authors to count - the commit identity that wrote the line, usually an email, not a SonarQube login. Needs a token.")]
+        [Description(ParameterDescriptions.Authors)]
         string[]? authors = null,
-        [Description("Only issues created on or after this date: YYYY-MM-DD or a full ISO datetime. Mutually exclusive with createdInLast.")]
+        [Description(ParameterDescriptions.CreatedAfter)]
         string? createdAfter = null,
-        [Description("Only issues created within this window ending now: a number followed by d, w, m or y (7d, 2w, 1m, 1y). Mutually exclusive with createdAfter.")]
+        [Description(ParameterDescriptions.CreatedInLast)]
         string? createdInLast = null,
-        [Description("Only issues on code inside the project's new-code period. This is the same code a quality gate judges.")]
+        [Description(ParameterDescriptions.InNewCodePeriod)]
         bool? inNewCodePeriod = null,
-        [Description("true counts only the issues SonarQube itself classifies as fixable by an AI agent (undocumented classification); false is the same as omitting it.")]
+        [Description(ParameterDescriptions.FixableByAgent)]
         bool? fixableByAgent = null,
         [Description("What the counts measure: issues (the default) or effort, which counts SonarQube's estimated remediation minutes instead.")]
         string? countBy = null,
@@ -537,7 +539,7 @@ internal sealed class IssueReadTools
     public static async Task<IssueChangelogResult> GetIssueChangelogAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The issue key, as searchIssues reports it (for example AZ_xePOumT_q4T_1FWf8).")]
+        [Description(ParameterDescriptions.IssueKey)]
         string issueKey,
         [Description("The Sonar project key the issue belongs to. Optional, and used only to compose the issue's web link.")]
         string? projectKey = null,

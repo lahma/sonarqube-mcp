@@ -73,7 +73,7 @@ internal sealed class IssueWriteTools
     public static async Task<IssueTransitionResult> TransitionIssueAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The issue key, as searchIssues reports it (for example AZ_xePOumT_q4T_1FWf8).")]
+        [Description(ParameterDescriptions.IssueKey)]
         string issueKey,
         [Description("The transition to apply: accept, confirm, falsepositive, reopen, resolve, unconfirm or wontfix. accept supersedes wontfix. Use getIssue's availableTransitions to see which are legal now.")]
         string transition,
@@ -122,7 +122,7 @@ internal sealed class IssueWriteTools
     public static async Task<IssueAssignResult> AssignIssueAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The issue key, as searchIssues reports it.")]
+        [Description(ParameterDescriptions.IssueKey)]
         string issueKey,
         [Description("The assignee's login (ada@github), or __me__ for the token's own account. Omit it or pass an empty string to unassign.")]
         string? assignee = null,
@@ -161,7 +161,7 @@ internal sealed class IssueWriteTools
     public static async Task<IssueCommentResult> AddIssueCommentAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The issue key, as searchIssues reports it.")]
+        [Description(ParameterDescriptions.IssueKey)]
         string issueKey,
         [Description("The comment, in SonarQube's markdown dialect.")]
         string text,
@@ -211,7 +211,7 @@ internal sealed class IssueWriteTools
     public static async Task<HotspotStatusResult> SetHotspotStatusAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The hotspot key, as searchHotspots reports it.")]
+        [Description(ParameterDescriptions.HotspotKey)]
         string hotspotKey,
         [Description("TO_REVIEW to leave the hotspot open, or REVIEWED to close it (which requires a resolution).")]
         string status,

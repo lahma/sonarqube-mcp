@@ -45,19 +45,17 @@ internal sealed record ComponentSummary
     public string? Component { get; init; }
 
     /// <summary>The project-relative path, which is what a checkout has on disk.</summary>
+    /// <remarks>
+    /// No file name and no link beside it (D35): the name is the path's last segment, and an agent
+    /// opens the file on disk, not in SonarQube's code browser — getFileCoverage still links a file.
+    /// </remarks>
     public string? Path { get; init; }
-
-    /// <summary>The short name — the file name, for a file.</summary>
-    public string? Name { get; init; }
 
     /// <summary><c>FIL</c> (file), <c>UTS</c> (test file), <c>DIR</c> (directory), <c>TRK</c> (project).</summary>
     public string? Qualifier { get; init; }
 
     /// <summary>The analysed language, for a file.</summary>
     public string? Language { get; init; }
-
-    /// <summary>The component's page in SonarQube's code browser.</summary>
-    public string? Url { get; init; }
 }
 
 /// <summary>One page of components.</summary>
