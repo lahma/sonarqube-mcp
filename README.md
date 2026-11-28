@@ -34,10 +34,10 @@ SonarQube Server — the self-hosted and Data Center editions — is explicitly 
 | `searchHotspots` | Searches security hotspots — security-sensitive code awaiting a human decision — with each one's vulnerability probability. SonarQube Cloud is migrating hotspots into issues tagged `former-hotspot`, and one project can hold both forms, so a security review also runs `searchIssues` with `tags: "former-hotspot"`. | read-only, idempotent |
 | `getHotspot` | One hotspot in full: the risk, what an attacker could do, how to make it safe, the review history, and `canChangeStatus`. | read-only, idempotent |
 | `getComponentMeasures` | Reads named metrics for a project, directory or file. `missingMetrics` says what was not measured, `newCodeValue` carries the new-code number and `newCodePeriod` what new code is measured from, and ratings come back as `A`–`E`. | read-only, idempotent |
-| `listComponentMeasures` | The same metrics for every component under a project or directory, one row per file, sortable by a metric — this is how to answer "which files are worst?". | read-only, idempotent |
+| `listComponentMeasures` | The same metrics for every component under a project or directory, one row per file, sortable by a metric — this is how to answer "which files are worst?". Each row maps metric keys to `values` and `newCodeValues`. | read-only, idempotent |
 | `getMeasuresHistory` | One time series per metric over the analysis history: whether something is getting better or worse, rather than what it is now. | read-only, idempotent |
 | `listMetrics` | The metric catalogue with what each key measures and whether higher is better. Call it instead of guessing a key — a key that does not exist is a silently missing measure, not an error. | read-only, idempotent |
-| `getFileCoverage` | One file's per-line coverage: the lines tests never executed, the partially covered ones, the new-code lines and the duplicated ones. The source text is deliberately not returned. | read-only, idempotent |
+| `getFileCoverage` | One file's per-line coverage: the lines tests never executed, the partially covered ones, the new-code lines and the duplicated ones. `lines` adds hit and branch counts only where those lists cannot say them. The source text is deliberately not returned. | read-only, idempotent |
 | `transitionIssue` | Applies a triage transition — `accept`, `confirm`, `falsepositive`, `reopen`, `resolve`, `unconfirm` — with an optional comment. Reversible and recorded in the issue's changelog. | write, **not** destructive |
 | `assignIssue` | Assigns an issue to a login, or clears the assignee. `__me__` assigns to the token's own account. | write, **not** destructive, idempotent |
 | `addIssueComment` | Posts a comment on an issue. Two calls make two comments. | write, **not** destructive |
@@ -49,6 +49,15 @@ structured content. `Destructive` defaults to *true* in the MCP SDK, so all five
 otherwise explicitly — none of them deletes anything, and every one is reversible or additive. The
 full annotation table, and the five rows that are judgement calls rather than readings of the API,
 are in [AGENTS.md](AGENTS.md#tool-table).
+
+Results leave out what they would only repeat. An issue carries its `file` path, which every
+`component` argument accepts, and not the component key or a search's project key beside it; and
+only the clean-code `impacts`, not the legacy `severity` and `type`. The rows of `listComponents`
+and `listComponentMeasures` carry no file `name` and no `url`. At their default arguments every read
+tool answers well under the 50,000 characters past which Claude Code saves a result to a file
+instead of showing it; the four that can pass that at their ceiling — `searchIssues`,
+`listComponentMeasures`, `listPullRequests` and `getFileCoverage` — declare a larger
+`anthropic/maxResultSizeChars`.
 
 Two conventions are worth knowing before the first call, because both fail *silently*. **An issue
 key belongs to one analysis scope**: pass `getIssue` the same `projectKey` and `branch`/`pullRequest`

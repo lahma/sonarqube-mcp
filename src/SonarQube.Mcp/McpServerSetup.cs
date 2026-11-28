@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -210,7 +211,17 @@ internal static class McpServerSetup
     /// </remarks>
     internal static JsonSerializerOptions CreateToolSerializerOptions()
     {
-        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions);
+        var jsonOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions)
+        {
+            // D35. These options write a tool result's text block, which is JSON inside a JSON-RPC
+            // string and never reaches HTML or a script, so escaping < > & ' + and non-ASCII
+            // characters protects nothing: \u0026 in a URL and \u2014 for a dash are six characters
+            // for one. The relaxed encoder still escapes " and \ and control characters, so the text
+            // stays valid JSON, and the protocol layer escapes the whole string again for the wire.
+            // The gain is in clients that hand the model the text block; Claude Code hands it
+            // structuredContent instead, which this encoder does not shorten.
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        };
         jsonOptions.TypeInfoResolverChain.Clear();
         jsonOptions.TypeInfoResolverChain.Add(SonarToolJsonContext.Default);
         jsonOptions.TypeInfoResolverChain.Add(McpJsonUtilities.DefaultOptions.TypeInfoResolver!);

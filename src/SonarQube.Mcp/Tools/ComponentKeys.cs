@@ -17,8 +17,10 @@ namespace SonarQube.Mcp.Tools;
 /// <para>
 /// The second job is deep links. SonarQube returns no web URL for an issue, hotspot, project or
 /// file, but every one of them is derivable from the base URL, so they are composed once here and
-/// every result record carries <c>url</c>. That is the direct inverse of an API that hands out
-/// links: here we do the deriving so the model does not have to.
+/// every result record carries <c>url</c> — except the file rows of <c>listComponents</c> and
+/// <c>listComponentMeasures</c>, where a link per row cost more than an agent that opens files on
+/// disk gets from it (D35). That is the direct inverse of an API that hands out links: here we do
+/// the deriving so the model does not have to.
 /// </para>
 /// </remarks>
 internal static class ComponentKeys

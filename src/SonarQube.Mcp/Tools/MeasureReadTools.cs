@@ -56,13 +56,13 @@ internal sealed class MeasureReadTools
         SonarQubeMcpOptions options,
         [Description("Metric keys to read, for example [\"coverage\",\"duplicated_lines_density\",\"sqale_rating\"]. At most 25. Call listMetrics to find them.")]
         string[] metricKeys,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("The file or directory to measure, as either a project-relative path (src/Widget.cs) or a full component key (myorg_myrepo:src/Widget.cs). Omit to measure the whole project.")]
+        [Description("File or directory to measure: " + ParameterDescriptions.ComponentForms + ". Omit for the whole project.")]
         string? component = null,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
         CancellationToken cancellationToken = default)
     {
@@ -97,6 +97,7 @@ internal sealed class MeasureReadTools
         Idempotent = true,
         OpenWorld = true,
         UseStructuredContent = true)]
+    [McpMeta(ResultBudget.MaxResultSizeChars, ResultBudget.ListComponentMeasures)]
     [Description(
         "Reads metrics for every component under a project or directory, one row per file — this is how to " +
         "answer \"which files are worst?\". Pass sortByMetric with the metric to rank by. ascending=false " +
@@ -104,15 +105,16 @@ internal sealed class MeasureReadTools
         "or duplicated_lines_density and the BEST end for coverage — rank by coverage with ascending=true. " +
         "Components with no value for the sort metric are excluded rather than ranked first, so an empty page " +
         "means nothing under this scope measures it. At most 15 metricKeys here, which is the API's own limit. " +
-        "Results are paginated.")]
+        "Each row's values and newCodeValues map a metric key to its value; a metric in neither was not " +
+        "measured on that component. Results are paginated.")]
     public static async Task<ComponentMeasuresResult> ListComponentMeasuresAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
         [Description("Metric keys to read for each component, for example [\"ncloc\",\"coverage\"]. At most 15 - the API rejects more. Call listMetrics to find them.")]
         string[] metricKeys,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("The subtree to walk, as either a project-relative directory path (src/Core) or a full component key. Omit to walk the whole project.")]
+        [Description("Subtree to walk: a project-relative directory (src/Core) or a component key. Omit for the whole project.")]
         string? component = null,
         [Description("Which components to return: \"files\" (every file and test file, the default), \"directories\" (the directories directly below the component), or \"all\".")]
         string? scope = null,
@@ -122,13 +124,13 @@ internal sealed class MeasureReadTools
         bool ascending = false,
         [Description("Substring matched against component name and path.")]
         string? query = null,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
-        [Description("1-based page number. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Components per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -167,15 +169,7 @@ internal sealed class MeasureReadTools
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            return ResultMapper.TreeMeasures(
-                response,
-                metrics,
-                rankBy,
-                project,
-                analysisScope,
-                paging.Page,
-                paging.PageSize,
-                options.BaseUrlText);
+            return ResultMapper.TreeMeasures(response, metrics, rankBy, analysisScope, paging.Page, paging.PageSize);
         }).ConfigureAwait(false);
     }
 
@@ -197,21 +191,21 @@ internal sealed class MeasureReadTools
         SonarQubeMcpOptions options,
         [Description("Metric keys to chart, for example [\"coverage\",\"ncloc\"]. Call listMetrics to find them.")]
         string[] metrics,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("The file or directory to chart, as either a project-relative path (src/Widget.cs) or a full component key. Omit to chart the whole project.")]
+        [Description("File or directory to chart: " + ParameterDescriptions.ComponentForms + ". Omit for the whole project.")]
         string? component = null,
         [Description("Only analyses on or after this date: YYYY-MM-DD or a full ISO datetime.")]
         string? from = null,
         [Description("Only analyses on or before this date: YYYY-MM-DD or a full ISO datetime.")]
         string? to = null,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
-        [Description("1-based page number over the analysis history. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Analyses per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -296,29 +290,31 @@ internal sealed class MeasureReadTools
         Idempotent = true,
         OpenWorld = true,
         UseStructuredContent = true)]
+    [McpMeta(ResultBudget.MaxResultSizeChars, ResultBudget.GetFileCoverage)]
     [Description(
         "Reads one file's per-line coverage: which lines tests never executed, which ran with only some of " +
         "their branches taken, which are inside the new-code period and which are duplicated. This is the one " +
         "thing SonarQube knows that a checkout does not, and it turns \"coverage is too low\" into a list of " +
-        "lines to write tests for. The source text is never returned — read the file from disk. Defaults to " +
-        "the uncovered and partially covered lines only; an empty result with no coverage data at all is " +
-        "reported in the note rather than read as full coverage.")]
+        "lines to write tests for. The source text is never returned — read the file from disk. The line " +
+        "lists carry the answer; lines adds what they cannot, the branch counts of branching lines and, with " +
+        "onlyUncovered=false, the hit count of every covered line. An empty result with no coverage data at " +
+        "all is reported in the note rather than read as full coverage.")]
     public static async Task<FileCoverageResult> GetFileCoverageAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The file to read, as either a project-relative path (src/Widget.cs) or a full component key (myorg_myrepo:src/Widget.cs). listComponents turns a path you have on disk into a key SonarQube analysed.")]
+        [Description("File to read: " + ParameterDescriptions.ComponentForms + ".")]
         string component,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
         [Description("First line to read, 1-based. Defaults to 1.")]
         int? from = null,
         [Description("Last line to read, inclusive. Defaults to from plus the server's line cap (SONARQUBE_MCP_MAX_SOURCE_LINES, 2000 lines).")]
         int? to = null,
-        [Description("Return only the lines that are uncovered or partially covered. Defaults to true; pass false for every line in the range.")]
+        [Description("Defaults to true, which keeps lines to the uncovered and partially covered lines; false adds every covered line with its hit count.")]
         bool onlyUncovered = true,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
         CancellationToken cancellationToken = default)
     {

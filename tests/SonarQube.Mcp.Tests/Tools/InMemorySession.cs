@@ -7,6 +7,7 @@ using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using SonarQube.Mcp.Configuration;
+using SonarQube.Mcp.Tests.Http;
 
 namespace SonarQube.Mcp.Tests.Tools;
 
@@ -39,10 +40,15 @@ internal sealed class InMemorySession : IAsyncDisposable
     /// <param name="options">The server's configuration.</param>
     /// <param name="cancellationToken">Cancels the connection.</param>
     /// <param name="clientOptions">The client's options, such as the protocol revision it asks for.</param>
+    /// <param name="transport">
+    /// The HTTP stub the tools reach SonarQube through, for a test whose call must return data. Left
+    /// out, the production client stays registered, which suits a call that never leaves the process.
+    /// </param>
     internal static async Task<InMemorySession> StartAsync(
         SonarQubeMcpOptions options,
         CancellationToken cancellationToken,
-        McpClientOptions? clientOptions = null)
+        McpClientOptions? clientOptions = null,
+        HttpMessageHandler? transport = null)
     {
         var toServer = new Pipe();
         var toClient = new Pipe();
@@ -50,6 +56,13 @@ internal sealed class InMemorySession : IAsyncDisposable
         var services = new ServiceCollection();
         McpServerSetup.AddServer(services, options)
             .WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
+
+        if (transport is not null)
+        {
+            // The container resolves the last registration, so this replaces the production client
+            // and leaves the rest of AddServer's registration as it is.
+            services.AddSingleton(_ => TestClient.Create(transport, options: options));
+        }
 
         var provider = services.BuildServiceProvider();
         var stop = new CancellationTokenSource();

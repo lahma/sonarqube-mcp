@@ -4,9 +4,9 @@ namespace SonarQube.Mcp.Tools.Models;
 /// One clean-code impact: which software quality an issue harms, and how badly.
 /// </summary>
 /// <remarks>
-/// This is the vocabulary SonarQube filters on today. The legacy <c>type</c> and <c>severity</c>
-/// fields still travel alongside it on every issue and say roughly the same thing in words the UI no
-/// longer uses.
+/// This is the vocabulary SonarQube filters on today, and the only one an issue carries here (D22):
+/// the legacy <c>type</c> and <c>severity</c> SonarQube still sends beside it say roughly the same
+/// thing in words the tools reject, so the mapping leaves them out.
 /// </remarks>
 internal sealed record Impact
 {
@@ -39,9 +39,15 @@ internal sealed record IssueSummary
     public string? Message { get; init; }
 
     /// <summary>
-    /// The project-relative file path, joined from the response's component sidecar. This is the
-    /// path a checkout has on disk; <see cref="Component"/> is the key to pass back to the API.
+    /// The project-relative file path, joined from the response's component sidecar: the path a
+    /// checkout has on disk, and what every <c>component</c> argument takes. Absent for an issue
+    /// raised on the project itself rather than on a file.
     /// </summary>
+    /// <remarks>
+    /// The component key is not repeated beside it: it is the project key, a colon and this path, and
+    /// <c>component</c> accepts either form (D21). Nor is the project key, because a search is always
+    /// scoped to one project (D35).
+    /// </remarks>
     public string? File { get; init; }
 
     /// <summary>The primary line. A file-level issue has none.</summary>
@@ -50,23 +56,11 @@ internal sealed record IssueSummary
     /// <summary>The last line the issue spans, when it covers more than one.</summary>
     public int? EndLine { get; init; }
 
-    /// <summary>The component key — pass this back as <c>component</c> to scope a search to this file.</summary>
-    public string? Component { get; init; }
-
-    /// <summary>The project key.</summary>
-    public string? Project { get; init; }
-
     /// <summary><c>OPEN</c>, <c>CONFIRMED</c>, <c>FALSE_POSITIVE</c>, <c>ACCEPTED</c> or <c>FIXED</c>.</summary>
     public string? IssueStatus { get; init; }
 
     /// <summary>The clean-code impacts — the severities SonarQube ranks issues by today.</summary>
     public IReadOnlyList<Impact> Impacts { get; init; } = [];
-
-    /// <summary>The legacy severity (<c>MINOR</c>, <c>MAJOR</c>, <c>CRITICAL</c>…), kept because rules still carry it.</summary>
-    public string? Severity { get; init; }
-
-    /// <summary>The legacy type: <c>CODE_SMELL</c>, <c>BUG</c> or <c>VULNERABILITY</c>.</summary>
-    public string? Type { get; init; }
 
     /// <summary>The clean-code attribute, for example <c>LOGICAL</c>.</summary>
     public string? CleanCodeAttribute { get; init; }
@@ -153,9 +147,6 @@ internal sealed record IssueFlowLocation
     /// <summary>The project-relative path of the file this step is in.</summary>
     public string? File { get; init; }
 
-    /// <summary>The component key, when the step is in a different file from the issue.</summary>
-    public string? Component { get; init; }
-
     /// <summary>The line.</summary>
     public int? Line { get; init; }
 
@@ -199,7 +190,10 @@ internal sealed record IssueDetail
     /// <summary>What the rule flagged here.</summary>
     public string? Message { get; init; }
 
-    /// <summary>The project-relative file path.</summary>
+    /// <summary>
+    /// The project-relative file path, which every <c>component</c> argument takes. Absent for an
+    /// issue raised on the project itself.
+    /// </summary>
     public string? File { get; init; }
 
     /// <summary>The primary line.</summary>
@@ -208,10 +202,10 @@ internal sealed record IssueDetail
     /// <summary>The last line the issue spans.</summary>
     public int? EndLine { get; init; }
 
-    /// <summary>The component key.</summary>
-    public string? Component { get; init; }
-
-    /// <summary>The project key.</summary>
+    /// <summary>
+    /// The project key. Kept on the single-issue read, which can be made without naming a project,
+    /// where a search row would only repeat the project the search was scoped to.
+    /// </summary>
     public string? Project { get; init; }
 
     /// <summary><c>OPEN</c>, <c>CONFIRMED</c>, <c>FALSE_POSITIVE</c>, <c>ACCEPTED</c> or <c>FIXED</c>.</summary>
@@ -219,12 +213,6 @@ internal sealed record IssueDetail
 
     /// <summary>The clean-code impacts.</summary>
     public IReadOnlyList<Impact> Impacts { get; init; } = [];
-
-    /// <summary>The legacy severity.</summary>
-    public string? Severity { get; init; }
-
-    /// <summary>The legacy type.</summary>
-    public string? Type { get; init; }
 
     /// <summary>The clean-code attribute.</summary>
     public string? CleanCodeAttribute { get; init; }

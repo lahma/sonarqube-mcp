@@ -793,7 +793,8 @@ public class ToolBehaviourTests
     /// <summary>
     /// The single biggest context saving in the tool layer: the model sees
     /// <c>src/…/QuartzScheduler.cs</c> rather than <c>quartznet_quartznet:src/…/QuartzScheduler.cs</c>
-    /// repeated on every row, with the key still available when it needs one back.
+    /// repeated on every row — nor the key beside it (D35), because every <c>component</c> argument
+    /// takes the path as it is.
     /// </summary>
     [Test]
     public async Task IssuesComeBackWithTheirFilePathJoinedFromTheComponentsSidecar()
@@ -815,7 +816,6 @@ public class ToolBehaviourTests
         var second = result.Issues[1];
 
         Assert.That(second.File, Is.EqualTo("src/Quartz/Core/QuartzScheduler.cs"));
-        Assert.That(second.Component, Is.EqualTo(FileKey));
         Assert.That(second.Line, Is.EqualTo(943));
         Assert.That(second.Impacts, Has.Exactly(1).Items);
         Assert.That(second.Impacts.Single().SoftwareQuality, Is.EqualTo("MAINTAINABILITY"));
@@ -1666,7 +1666,7 @@ public class ToolBehaviourTests
         Assert.That(Query(handler, "asc"), Is.EqualTo("false"));
 
         Assert.That(result.Components.Count, Is.EqualTo(2));
-        Assert.That(result.Components[0].Measures[0].Value, Is.EqualTo("10968"));
+        Assert.That(result.Components[0].Values["ncloc"], Is.EqualTo("10968"));
         Assert.That(result.TotalCount, Is.EqualTo(796));
         Assert.That(result.HasMore, Is.True);
     }
@@ -2112,6 +2112,11 @@ public class ToolBehaviourTests
         Assert.That(result.DuplicatedLines, Is.EqualTo<int[]>([3]));
     }
 
+    /// <summary>
+    /// By default <c>lines</c> carries only the uncovered and partially covered lines that have
+    /// something the lists cannot say: line 2's branch counts. Line 3 is uncovered with no branches,
+    /// so <c>uncoveredLines</c> already says all there is to say about it (D35).
+    /// </summary>
     [Test]
     public async Task FileCoverageReturnsOnlyTheLinesWorthWritingATestFor()
     {
@@ -2126,11 +2131,17 @@ public class ToolBehaviourTests
             FileKey,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
-        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([2, 3]));
+        Assert.That(result.UncoveredLines, Is.EqualTo<int[]>([3]));
+        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([2]));
         Assert.That(result.Note, Is.Not.Null);
         Assert.That(result.Note, Contains.Substring("onlyUncovered=false").Using(StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// With <c>onlyUncovered=false</c> every covered line gets its hit count too; a line with no
+    /// coverage data (5) and an uncovered line without branches (3) still get no entry, and no entry
+    /// repeats what <c>newLines</c> and <c>duplicatedLines</c> say (D35).
+    /// </summary>
     [Test]
     public async Task OnlyUncoveredFalseReturnsEveryLineInTheRange()
     {
@@ -2146,8 +2157,14 @@ public class ToolBehaviourTests
             onlyUncovered: false,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
-        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([1, 2, 3, 4, 5]));
-        Assert.That(result.Note!, Contains.Substring("every line in the range").Using(StringComparison.Ordinal));
+        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([1, 2, 4]));
+        Assert.That(result.NewLines, Is.EqualTo<int[]>([1]));
+        Assert.That(result.Note!, Contains.Substring("every covered or branching line").Using(StringComparison.Ordinal));
+
+        var json = JsonSerializer.Serialize(result, ToolTestHost.SerializerOptions);
+
+        Assert.That(json, !Contains.Substring("\"isNew\"").Using(StringComparison.Ordinal));
+        Assert.That(json, !Contains.Substring("\"duplicated\"").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2158,17 +2175,16 @@ public class ToolBehaviourTests
     [Test]
     public async Task FileCoverageNeverReturnsTheSourceText()
     {
-        using var handler = new StubHttpMessageHandler();
-        handler.EnqueueJson(SonarFixtures.Read("sources-lines.json"));
-
+        using var handler = Stub("sources-lines-with-coverage.json");
         using var client = ToolTestHost.CreateClient(handler);
 
         var result = await MeasureReadTools.GetFileCoverageAsync(
             client,
             ToolTestHost.CreateOptions(),
-            FileKey,
-            from: 940,
-            to: 945,
+            CoverageFile,
+            projectKey: CoverageProject,
+            from: 43,
+            to: 57,
             onlyUncovered: false,
             cancellationToken: TestContext.CurrentContext.CancellationToken);
 
@@ -2179,7 +2195,7 @@ public class ToolBehaviourTests
         Assert.That(json, !Contains.Substring("\"code\"").Using(StringComparison.Ordinal));
         Assert.That(json, !Contains.Substring("<span").Using(StringComparison.Ordinal));
         Assert.That(json, !Contains.Substring("scmRevision").Using(StringComparison.Ordinal));
-        Assert.That(result.Lines.Count, Is.EqualTo(6));
+        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([43, 44, 49, 52, 57]));
     }
 
     /// <summary>
@@ -2257,8 +2273,9 @@ public class ToolBehaviourTests
             Assert.That(result.PartiallyCoveredLines, Does.Not.Contain(line));
         }
 
-        // onlyUncovered defaults to true, so lines is exactly the union of the two arrays, in order.
-        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([43, 49, 50, 57]));
+        // onlyUncovered defaults to true, so lines is drawn from the two arrays, in order - less line
+        // 50, which is uncovered with no branches and so has nothing to add to uncoveredLines.
+        Assert.That(result.Lines.Select(line => line.Line), Is.EqualTo<int[]>([43, 49, 57]));
     }
 
     /// <summary>

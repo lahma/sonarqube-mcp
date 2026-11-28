@@ -55,9 +55,9 @@ internal sealed class ProjectReadTools
         SonarQubeMcpOptions options,
         [Description("Substring matched against project key and name. Omit to list every project in the organization.")]
         string? query = null,
-        [Description("1-based page number. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Projects per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -98,19 +98,19 @@ internal sealed class ProjectReadTools
     public static async Task<ComponentListResult> ListComponentsAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
         [Description("Substring matched against component name and path, for example a file name.")]
         string? query = null,
         [Description("Which components to return: \"files\" (every file and test file in the project, the default), \"directories\" (the directories directly below the project), or \"all\" (every component).")]
         string? scope = null,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
-        [Description("1-based page number. Defaults to 1.")]
+        [Description(ParameterDescriptions.Page)]
         int? page = null,
-        [Description("Components per page. Clamped to 1-100 by default; SONARQUBE_MCP_MAX_PAGE_SIZE raises the ceiling. Defaults to 50.")]
+        [Description(ParameterDescriptions.PageSize)]
         int? pageSize = null,
         CancellationToken cancellationToken = default)
     {
@@ -137,8 +137,7 @@ internal sealed class ProjectReadTools
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            return ResultMapper.Components(
-                response, project, analysisScope, paging.Page, paging.PageSize, options.BaseUrlText);
+            return ResultMapper.Components(response, paging.Page, paging.PageSize);
         }).ConfigureAwait(false);
     }
 
@@ -157,7 +156,7 @@ internal sealed class ProjectReadTools
     public static async Task<BranchListResult> ListBranchesAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
         CancellationToken cancellationToken = default)
     {
@@ -181,6 +180,7 @@ internal sealed class ProjectReadTools
         Idempotent = true,
         OpenWorld = true,
         UseStructuredContent = true)]
+    [McpMeta(ResultBudget.MaxResultSizeChars, ResultBudget.ListPullRequests)]
     [Description(
         "Lists the pull requests SonarQube has analysed for a project, with each one's quality gate status and " +
         "new-code issue counts. Each entry's `key` is the value to pass back as pullRequest on the other " +
@@ -192,7 +192,7 @@ internal sealed class ProjectReadTools
     public static async Task<PullRequestListResult> ListPullRequestsAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
         CancellationToken cancellationToken = default)
     {
@@ -225,11 +225,11 @@ internal sealed class ProjectReadTools
     public static async Task<QualityGateResult> GetQualityGateStatusAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
-        [Description("Analysed branch to read, spelled as listBranches reports it. Mutually exclusive with pullRequest; omit both for the project's main branch.")]
+        [Description(ParameterDescriptions.Branch)]
         string? branch = null,
-        [Description("Pull request to read, as the SCM number in a string (\"3266\") - the `key` listPullRequests returns. Mutually exclusive with branch; omit both for the main branch.")]
+        [Description(ParameterDescriptions.PullRequest)]
         string? pullRequest = null,
         CancellationToken cancellationToken = default)
     {
@@ -270,7 +270,7 @@ internal sealed class ProjectReadTools
     public static async Task<AnalysisStatusResult> GetAnalysisStatusAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description("The Sonar project key (for example myorg_myrepo) - the `id` parameter in a sonarcloud.io project URL, not the repository name. Optional when SONARQUBE_MCP_DEFAULT_PROJECT is set; call listProjects to find it.")]
+        [Description(ParameterDescriptions.ProjectKey)]
         string? projectKey = null,
         CancellationToken cancellationToken = default)
     {
