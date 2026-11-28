@@ -318,3 +318,66 @@ internal sealed record FileCoverageResult
     /// <summary>The file's page in SonarQube's code browser.</summary>
     public string? Url { get; init; }
 }
+
+/// <summary>One duplicated block of the file read: lines <see cref="From"/> to <see cref="To"/>, inclusive.</summary>
+internal sealed record DuplicatedBlock
+{
+    /// <summary>The block's first line, 1-based.</summary>
+    public int From { get; init; }
+
+    /// <summary>Its last line, inclusive.</summary>
+    public int To { get; init; }
+}
+
+/// <summary>A copy of a duplicated block in another file.</summary>
+internal sealed record DuplicationCopy
+{
+    /// <summary>The project-relative path of the file the copy is in.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>The copy's first line, 1-based.</summary>
+    public int From { get; init; }
+
+    /// <summary>Its last line, inclusive.</summary>
+    public int To { get; init; }
+
+    /// <summary>The copy's project key, only when it is not the project of the file read.</summary>
+    public string? Project { get; init; }
+}
+
+/// <summary>A set of blocks with the same code: the file read's own, and the copies elsewhere.</summary>
+/// <remarks>
+/// A block of the file read is in <see cref="Blocks"/> even when the code it repeats is in the same
+/// file, so a file that repeats itself has two blocks here and no copy. What the blocks repeat is the
+/// whole point of the tool: <c>getFileCoverage</c> already says which lines are duplicated.
+/// </remarks>
+internal sealed record Duplication
+{
+    /// <summary>The file read's blocks in this duplication, in SonarQube's order.</summary>
+    public IReadOnlyList<DuplicatedBlock> Blocks { get; init; } = [];
+
+    /// <summary>The same code in other files.</summary>
+    public IReadOnlyList<DuplicationCopy> Copies { get; init; } = [];
+
+    /// <summary>How many more copies this duplication has than <see cref="Copies"/> lists. Absent when none.</summary>
+    public int? MoreCopies { get; init; }
+}
+
+/// <summary>Where one file's duplicated code is repeated.</summary>
+internal sealed record DuplicationsResult
+{
+    /// <summary>The project-relative path of the file read.</summary>
+    public string? Path { get; init; }
+
+    /// <summary>
+    /// The file's duplications. Empty means SonarQube found none in it, which is a fact about the
+    /// file rather than a gap in the data, and the note says so.
+    /// </summary>
+    public IReadOnlyList<Duplication> Duplications { get; init; } = [];
+
+    /// <summary>Set when there is no duplication, or when the result lists less than SonarQube sent.</summary>
+    public string? Note { get; init; }
+
+    /// <summary>The file's page in SonarQube's code browser.</summary>
+    public string? Url { get; init; }
+}

@@ -109,6 +109,21 @@ comes back empty.
 4. **Write the tests**, then let the next analysis move the number. `getMeasuresHistory` answers
    whether a metric is trending the right way, which is a different question from what it is now.
 
+## A duplication pass
+
+The usual trigger is a gate whose failing condition is duplicated lines on new code.
+
+1. Find the files: `listComponentMeasures` with `sortByMetric="duplicated_lines"`, largest first,
+   scoped to the gate's `pullRequest` or `branch` — on a pull request it ranks only the files the
+   change touched. For a file already in question, `getFileCoverage`'s `duplicatedLines` says which
+   of its lines are duplicated, but not what they repeat.
+2. `getDuplications` on each file — what each duplicated block repeats: the file's own `blocks` and
+   the `copies` in other files, by path and line range. A file with two blocks and no copy repeats
+   itself. On a pull request, a file the change did not touch is a 404: it has no duplication the
+   pull request's gate counts.
+3. **Factor the code out in the checkout**, reading both sides from disk. The next analysis moves the
+   number; `waitForAnalysis` says when it has.
+
 ## A hotspot pass
 
 SonarQube Cloud is migrating hotspots into issues, and one project can hold both forms at once: a
@@ -175,7 +190,7 @@ The checkout is free and instant; every tool here is a network round trip.
 - **404.** The project key, the branch or the pull request does not exist under that name.
   `listProjects`, `listBranches` and `listPullRequests` say what does. From `getFileCoverage` a 404
   can also mean the token lacks *See Source Code* on that project — SonarQube answers 404 rather
-  than 403 there.
+  than 403 there. On a pull request, reading a file the change did not touch is a 404 too.
 - **"only the first 10000 results".** Do not page; narrow. Add `component`, `rules`,
   `impactSeverities` or `createdInLast` and start again from page one.
 - **400 on a transition.** The transition is not legal from the issue's current state. Call

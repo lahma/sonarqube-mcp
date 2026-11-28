@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 using SonarQube.Mcp.Http;
 using SonarQube.Mcp.Http.Models;
@@ -924,6 +925,128 @@ internal static class ResultMapper
         };
     }
 
+    /// <summary>
+    /// Joins a file's duplicated blocks to the files they are in (C21): each duplication becomes the
+    /// file read's own blocks and its copies elsewhere, every block a line range and every file a path.
+    /// </summary>
+    /// <remarks>
+    /// Two caps keep the result inline (D35, D37): the duplications holding the file's first
+    /// <see cref="ResultBudget.DuplicationBlocks"/> blocks are listed and the rest are counted, and at
+    /// most <see cref="ResultBudget.DuplicationCopies"/> copies are listed, shared evenly between the
+    /// duplications, each counting the rest of its own in <c>moreCopies</c>.
+    /// </remarks>
+    /// <param name="response">What SonarQube returned.</param>
+    /// <param name="component">The component key that was read.</param>
+    /// <param name="project">The project, for the deep link and for telling a copy's project apart.</param>
+    /// <param name="scope">The branch or pull request the call was scoped to.</param>
+    /// <param name="baseUrl">The configured origin, for the deep link.</param>
+    internal static DuplicationsResult Duplications(
+        DuplicationsShowResponseDto response,
+        string component,
+        string project,
+        AnalysisScope scope,
+        string baseUrl)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+
+        var files = response.Files ?? new Dictionary<string, DuplicationFileDto>();
+
+        // The file read is the entry carrying its key. SonarQube resolves the file by that key, so it
+        // comes back spelled the same.
+        var ownReference = files
+            .FirstOrDefault(file => string.Equals(file.Value.Key, component, StringComparison.Ordinal))
+            .Key;
+        var ownProject = ownReference is not null ? files[ownReference].Project ?? project : project;
+
+        var listed = new List<(List<DuplicatedBlock> Blocks, List<DuplicationCopy> Copies)>();
+        var duplications = 0;
+        var listedBlocks = 0;
+        var full = false;
+
+        foreach (var duplication in response.Duplications ?? [])
+        {
+            var blocks = new List<DuplicatedBlock>();
+            var copies = new List<DuplicationCopy>();
+
+            foreach (var block in duplication.Blocks ?? [])
+            {
+                if (block.From is not { } from || block.Ref is not { } reference)
+                {
+                    continue;
+                }
+
+                // A block is `size` lines from `from`, so its last line is one less than their sum.
+                var to = from + Math.Max(block.Size ?? 1, 1) - 1;
+
+                if (string.Equals(reference, ownReference, StringComparison.Ordinal))
+                {
+                    blocks.Add(new DuplicatedBlock { From = from, To = to });
+                }
+                else if (files.TryGetValue(reference, out var file))
+                {
+                    // On a pull request, a file the pull request did not change comes back with no
+                    // project at all; it is in the pull request's project, which is the file read's.
+                    copies.Add(new DuplicationCopy
+                    {
+                        Path = file.Key is null ? file.Name : ComponentKeys.PathIn(file.Key, file.Project ?? ownProject),
+                        From = from,
+                        To = to,
+                        Project = file.Project is not null && !string.Equals(file.Project, ownProject, StringComparison.Ordinal)
+                            ? file.Project
+                            : null,
+                    });
+                }
+            }
+
+            if (blocks.Count == 0 && copies.Count == 0)
+            {
+                continue;
+            }
+
+            duplications++;
+
+            // Whole duplications past the block cap are left out rather than thinned: a duplication
+            // listed without some of the file's own blocks would misstate what to edit. The first one
+            // is always listed.
+            full |= listed.Count > 0 && listedBlocks + blocks.Count > ResultBudget.DuplicationBlocks;
+
+            if (!full)
+            {
+                listed.Add((blocks, copies));
+                listedBlocks += blocks.Count;
+            }
+        }
+
+        var perDuplication = listed.Count == 0 ? 0 : Math.Max(1, ResultBudget.DuplicationCopies / listed.Count);
+        var copyBudget = ResultBudget.DuplicationCopies;
+        var unlistedCopies = 0;
+        var result = new List<Duplication>(listed.Count);
+
+        foreach (var (blocks, copies) in listed)
+        {
+            var take = Math.Min(copies.Count, Math.Min(perDuplication, copyBudget));
+            var more = copies.Count - take;
+
+            copyBudget -= take;
+            unlistedCopies += more;
+
+            result.Add(new Duplication
+            {
+                Blocks = blocks,
+                Copies = more == 0 ? copies : copies.GetRange(0, take),
+                MoreCopies = more > 0 ? more : null,
+            });
+        }
+
+        return new DuplicationsResult
+        {
+            Path = ComponentKeys.PathIn(component, ownProject),
+            Duplications = result,
+            Note = DuplicationsNote(duplications, result.Count, listedBlocks, unlistedCopies, perDuplication),
+            Url = ComponentKeys.ComponentUrl(baseUrl, project, component, scope),
+        };
+    }
+
     // -----------------------------------------------------------------------------------------
     // Write results
     // -----------------------------------------------------------------------------------------
@@ -1763,5 +1886,43 @@ internal static class ResultMapper
             ? range + "lines gives the branch counts of the uncovered and partially covered lines that branch; " +
               "pass onlyUncovered=false for the hit counts of covered lines too."
             : range + CoveredLinesNote;
+    }
+
+    /// <summary>
+    /// Says that an empty list is SonarQube's answer rather than a gap, and what the two caps left out.
+    /// </summary>
+    /// <param name="duplications">How many duplications SonarQube sent.</param>
+    /// <param name="listed">How many the result lists.</param>
+    /// <param name="listedBlocks">How many of the file's own blocks those hold.</param>
+    /// <param name="unlistedCopies">How many copies the listed duplications leave out, in all.</param>
+    /// <param name="perDuplication">The most copies one duplication lists.</param>
+    private static string? DuplicationsNote(
+        int duplications, int listed, int listedBlocks, int unlistedCopies, int perDuplication)
+    {
+        if (duplications == 0)
+        {
+            return "SonarQube reports no duplicated block in this file. It answers the same for a directory or a " +
+                "project, which have no blocks of their own.";
+        }
+
+        var note = new StringBuilder();
+
+        if (listed < duplications)
+        {
+            note.Append(CultureInfo.InvariantCulture,
+                $"{duplications - listed} of the file's {duplications} duplications are not listed: the list stops " +
+                $"after the ones holding its first {listedBlocks} blocks. getFileCoverage's duplicatedLines has " +
+                $"every duplicated line. ");
+        }
+
+        if (unlistedCopies > 0)
+        {
+            note.Append(CultureInfo.InvariantCulture,
+                $"{unlistedCopies} copies are not listed: a duplication lists at most {perDuplication}, and " +
+                $"moreCopies counts the rest of its own. Every copy has the same code, so the listed ones are " +
+                $"enough to see what repeats.");
+        }
+
+        return note.Length == 0 ? null : note.ToString().TrimEnd();
     }
 }

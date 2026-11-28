@@ -60,9 +60,10 @@ namespace SonarQube.Mcp.Http.Models;
 [JsonSerializable(typeof(BranchesListResponseDto))]
 [JsonSerializable(typeof(PullRequestsListResponseDto))]
 
-// Rules and sources.
+// Rules, sources and duplications.
 [JsonSerializable(typeof(RulesSearchResponseDto))]
 [JsonSerializable(typeof(SourcesLinesResponseDto))]
+[JsonSerializable(typeof(DuplicationsShowResponseDto))]
 
 // Cross-cutting.
 [JsonSerializable(typeof(ErrorEnvelopeDto))]

@@ -19,11 +19,16 @@ namespace SonarQube.Mcp.Tools;
 /// <param name="Project">The resolved project key.</param>
 /// <param name="Component">The resolved component key, when the call was scoped to one.</param>
 /// <param name="EntityKey">The issue, hotspot or rule key the call addressed.</param>
+/// <param name="PullRequest">
+/// The pull request a component read was scoped to, for the 404 a file the pull request did not
+/// change answers with.
+/// </param>
 internal readonly record struct ToolCallContext(
     string Tool,
     string? Project = null,
     string? Component = null,
-    string? EntityKey = null);
+    string? EntityKey = null,
+    string? PullRequest = null);
 
 /// <summary>
 /// The single place an exception becomes something the model can act on.
@@ -340,12 +345,42 @@ internal static class ToolErrors
             .Append("confirmation. `sonarqube-mcp status` reports what the server is actually reading.");
     }
 
+    /// <summary>
+    /// Says that a file or directory a pull request did not change is not in it, when the call read
+    /// one under a pull request.
+    /// </summary>
+    /// <remarks>
+    /// SonarQube Cloud keeps a pull request's analysis to the files it changed, so every measure,
+    /// source and duplication read of any other file answers
+    /// <c>Component '…' of pull request '…' not found</c> — the same words as for a pull request that
+    /// was never analysed (verified 2026-11-28 on <c>measures/component</c>, <c>measures/component_tree</c>,
+    /// <c>measures/search_history</c>, <c>sources/lines</c> and <c>duplications/show</c>). Without this
+    /// the message sends the caller to check a project key that is right. A read of the project itself
+    /// is left out: its 404 does mean the pull request is unknown.
+    /// </remarks>
+    private static void AppendOutsideThePullRequest(StringBuilder message, ToolCallContext context)
+    {
+        if (string.IsNullOrWhiteSpace(context.PullRequest)
+            || string.IsNullOrWhiteSpace(context.Component)
+            || string.Equals(context.Component, context.Project, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        message
+            .Append("\nOn a pull request, SonarQube Cloud has data only for the files the pull request changed, ")
+            .Append("so a file it did not touch is a 404 too - and is not part of the new code its quality gate ")
+            .Append("judges. Read this file without pullRequest (the main branch, or pass branch) to see it, or ")
+            .Append("check listPullRequests if the pull request itself may not have been analysed.");
+    }
+
     private static string NotFound(string? detail, ToolCallContext context)
     {
         if (string.Equals(context.Tool, SourcesTool, StringComparison.Ordinal))
         {
             var sources = new StringBuilder("SonarQube Cloud has no such source (404).");
             Append(sources, detail);
+            AppendOutsideThePullRequest(sources, context);
 
             sources
                 .Append("\nSonarQube answers 404 — not 403 — both for a component that does not exist and for ")
@@ -360,6 +395,7 @@ internal static class ToolErrors
 
         var message = new StringBuilder("SonarQube Cloud has no such resource (404).");
         Append(message, detail);
+        AppendOutsideThePullRequest(message, context);
 
         message
             .Append("\nThis call looked for ").Append(Target(context))

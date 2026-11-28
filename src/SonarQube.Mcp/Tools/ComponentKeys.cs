@@ -136,6 +136,29 @@ internal static class ComponentKeys
             : componentKey;
     }
 
+    /// <summary>
+    /// Resolves a component key to a project-relative path when the key's project is known.
+    /// </summary>
+    /// <remarks>
+    /// A project key can itself contain <c>:</c> — a Maven-style <c>group:artifact</c> key such as
+    /// <c>org.apache.jackrabbit:jackrabbit-oak</c> is a SonarQube Cloud project — and then the first
+    /// colon of a component key is not where its path starts. With the project in hand the prefix is
+    /// removed exactly; without it this is <see cref="PathFor"/>'s fallback.
+    /// </remarks>
+    internal static string PathIn(string? componentKey, string? project)
+    {
+        if (!string.IsNullOrEmpty(componentKey)
+            && !string.IsNullOrEmpty(project)
+            && componentKey.Length > project.Length + 1
+            && componentKey.StartsWith(project, StringComparison.Ordinal)
+            && componentKey[project.Length] == ':')
+        {
+            return componentKey[(project.Length + 1)..];
+        }
+
+        return PathFor(componentKey, NoComponents);
+    }
+
     /// <summary>An issue's page: the issue list filtered to it, with it open.</summary>
     internal static string IssueUrl(string baseUrl, string? project, string? issueKey, AnalysisScope scope)
     {

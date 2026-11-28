@@ -151,6 +151,18 @@ and no `new_*` measure at all (`measures-component.json` is that case).
 |---|---|---|
 | `measures-component-new-code-period.json` | `GET api/measures/component?component=apache_creadur-rat&metricKeys=coverage,new_coverage,new_violations&additionalFields=periods` | **A branch's new-code period, C17**: the top-level `periods` is `[{index:1, mode:"previous_version", date:"2026-11-14T19:25:05+0000", parameter:"1.0.0-SNAPSHOT"}]`, with `mode` in lower case, beside `new_coverage` and `new_violations` values that live in each measure's own `periods`. A pull request's response has no top-level `periods` (`measures-component-periods.json`). |
 
+## Duplication captures — 2026-11-28
+
+Anonymous, from `quartznet_quartznet` like the first table, for `getDuplications` (C21).
+
+| Fixture | Request | Notes |
+|---|---|---|
+| `duplications-show.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FTriggers%2FCalendarIntervalTriggerImpl.cs` | **The join, live**: one duplication of two blocks, `{from:352, size:71, _ref:"1"}` in the file read and `{from:421, size:71, _ref:"2"}` in `DailyTimeIntervalTriggerImpl.cs`. Each `files` entry carries `key`, `name` (the project-relative path), `uuid`, `project`, `projectUuid` and `projectName`. |
+| `duplications-show-same-file.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FRecurrence%2FRecurrenceRule.cs` | **A file that repeats itself**: three duplications, every block `_ref:"1"`, the second with three blocks, and `files` holding the one file. |
+| `duplications-show-none.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FRAMJobStore.cs` | `{"duplications":[],"files":{}}` for a 2,875-line file whose `duplicated_blocks` is 0. A directory and the project answer the same bytes. |
+| `duplications-show-pullrequest.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz.Mcp%2FImpl%2FMcpRecords.cs&pullRequest=4435` | **The pull-request shape**: every `files` entry gains `pullRequest`, and the partner, a file the pull request did not change, has only `key`, `name` and `pullRequest` — no `project`. |
+| `error-404-pull-request-component.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FTriggers%2FCalendarIntervalTriggerImpl.cs&pullRequest=4445` | `Component '…' of pull request '4445' not found`: a file the pull request did not change. A pull request that does not exist (`999999`) answers the same words, and `measures/component`, `measures/component_tree`, `measures/search_history` and `sources/lines` answer the same for such a file. |
+
 ## Corrections to the implementation design found while capturing
 
 These were found against the pre-implementation design document (since folded into `AGENTS.md`,

@@ -48,7 +48,7 @@ to audit — treat that as a hard constraint, not a preference.
 6. LF line endings everywhere (`.gitattributes` enforces it). `TreatWarningsAsErrors` is on —
    the compiler and analyzers are the lint step.
 
-## Design decisions (D1–D36)
+## Design decisions (D1–D37)
 
 | # | Decision |
 |---|---|
@@ -90,9 +90,11 @@ to audit — treat that as a hard constraint, not a preference.
 | D34 | **The shipped skill is also served over MCP, by hand, and the plugin turns that off.** The server declares the `io.modelcontextprotocol/skills` extension (SEP-2640) and the `resources` capability, answers `skills/list` and `skills/get` with raw request handlers, and serves `skill://sonarqube-code-quality/SKILL.md` through the core SDK's `resources/list` and `resources/read` handlers (`ServedSkill`); an unknown skill or file is -32602. The file is `.claude/skills/sonarqube-code-quality/SKILL.md` itself, embedded from where it lives, so the repository still holds one copy and the binary serves the playbook written for its own tools. That reaches the users who install the server and nothing else — `dnx`, `claude mcp add`, an `.mcp.json`, VS Code: Claude Code loads MCP skills from v2.1.331, only over protocol 2026-07-28, and lists this one as `<server>:sonarqube-code-quality`; VS Code has them on by default since 1.147. `SONARQUBE_MCP_SKILLS=off` (or any false spelling `SONARQUBE_MCP_READ_ONLY` accepts; on by default, and an unrecognised value keeps it on, D12) registers none of it, so neither the extension nor `resources` is declared. The **Claude Code plugin sets it**, because the plugin installs the same file as a plugin skill and the client would otherwise list it twice — and keeps its own `skills` path, because MCP skills are not loaded by `claude -p`, the Agent SDK, Bedrock, Vertex or an API-key login, nor on a Team or Enterprise plan until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"`, under the prefix like the rest of its `env` block; D31 says why a fixed value needs none of that protection and takes the prefix anyway. **Not through the SDK's Skills package**, which served it first: the package registers its files through the SDK's function-based resource binding, and that path alone costs the Native AOT binary 2.3 MB, linked for every user whether or not the skill is served, where the hand-written server costs a few tens of KB (*Package budget changes*, 2026-11-28). Hand-written means owning the answers, so the package stays in the tests and keeps them honest: `ServedSkillOracleTests` holds every 2026-07-28 answer to the one the package gave, recorded before the switch — the single difference is `resources: {}` instead of `{"listChanged": true}`, because the list is one file that never changes — and its client, `SkillVerifier` and frontmatter reader check the rest. The frontmatter reader handles exactly the forms the shipped file uses and refuses anything else, so an edit that needs real YAML fails every test that starts the server instead of serving something a host reads differently. The raw request handlers are experimental (`MCPEXP002`); the warning is suppressed around their one use, so any other experimental API still fails the build. `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
 | D35 | **Results and schemas are sized for the model that reads them.** Measured on 2026-11-28 against `quartznet_quartznet` and `apache_creadur-rat`, and every number below is the larger of a result's text block and its `structuredContent` serialised as a client shows it. *Escaping*: the tool serializer options set `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`. That is safe because the text block is JSON inside a JSON-RPC string that never reaches HTML or a script: the relaxed encoder still escapes `"`, `\` and control characters, and the protocol layer escapes the whole string again for the wire. It shortens the text block — `\u0026` in every URL, `\u2014` for a dash — by 1–3% on most results and 8.7% on `getHotspot`, which is what Codex, Cursor, Gemini CLI, VS Code and other clients hand their model. It gains nothing in Claude Code, which hands its model the decoded `structuredContent`. *Budget*: Claude Code writes a text result over 50,000 characters to a file and gives the model the path, and single-line JSON is unreadable there. So every read tool answers under 50,000, with margin, at its default arguments, and at its default ceiling (100 rows, 15 metrics, the 2,000-line window) either stays under it or declares `_meta["anthropic/maxResultSizeChars"]` (an `[McpMeta]` on the method) set to a bound `ResultBudget` computes: rows × one and a half times the largest live row, plus an envelope — never 500,000 by reflex. `searchIssues` declares 126,000 (100 issues measured 71,581), `listComponentMeasures` 96,000 (100 × 15 measured 54,607), `listPullRequests` 128,500 (it has no paging, so its size is the project's activity: 150 rows, about twice the 78 quartznet keeps, whose largest was 561) and `getFileCoverage` 165,000 (the largest a 2,000-line window can be; 1,111 real lines measured 7,288). *Shrink first*: rows lost what they restated. An issue drops `component` (the project key, a colon and its `file`, which every `component` argument takes as it is), a search row drops `project`, and both drop the legacy `severity` and `type` (D22). A `listComponents` or `listComponentMeasures` row drops `name` (its path's last segment) and `url`: an agent opens a file on disk, and `getComponentMeasures` and `getFileCoverage` still link one. A `listComponentMeasures` row maps metric keys to `values` and `newCodeValues` instead of a list of `{metric, value, bestValue}`, which cut a 100 × 15 page by another 45% once `name` and `url` were gone, with D25 intact. `getFileCoverage`'s `lines` keeps a line only for a hit or branch count, and never repeats `newLines` or `duplicatedLines`: a brand-new 2,000-line file read whole was 50,197 with the flags and is 41,526 without. *Descriptions*: a parameter several tools share takes one `ParameterDescriptions` constant that says only what that parameter needs, and the rule they share — what a project key is, that `branch` and `pullRequest` exclude each other — is `ServerInstructions`' alone. Input-schema descriptions went from 15,529 characters to 10,129 and `tools/list` from 60,582 to 54,816; the instructions stay at 2,303 of the 4,096 Claude Code reads. |
 | D36 | **`waitForAnalysis` may wait, which `getAnalysisStatus` never does (D30), because the tasks extension removes D30's objection.** D30 refused to wait because a blocking call holds the client's request open for minutes, with no progress and no meaningful way to cancel. Through `ModelContextProtocol.Extensions.Tasks` (`io.modelcontextprotocol/tasks`, protocol 2026-07-28), a client that declares the extension gets the call back as a task at once, polls `tasks/get` itself — every 2 s (`ToolTasks.PollIntervalMs`, Claude Code's own default; a poll is answered from memory) — and ends it with `tasks/cancel`, which reaches the tool as its cancellation token; Claude Code keeps working meanwhile and takes the result up when it arrives. A task waits at most 30 minutes, the CI run before the scanner uploads plus the Compute Engine's 3–9 s, and is kept for an hour. Every other call stops waiting after 25 seconds — inside the 60 s request timeout MCP clients commonly apply — and answers inline with `done: false`, what it last saw, and the hint to call again; the bound is on the waiting, and a read SonarQube is slow to answer is bounded by `SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS` as everywhere else. **The tool is listed for every client**: Claude Code can keep a stdio server on the `initialize` handshake, which has no tasks, for up to 7 days, and a tool that appeared only with the extension would vanish without explanation; `tools/list` stays the same for every client, and the bounded wait still covers an analysis whose report is already in. `ToolTasks.SelectExecutionMode` makes `waitForAnalysis` the only task-capable tool — the SDK's default is every tool, and a one-round-trip tool as a task only costs the client a poll — and keeps a call D33 refuses synchronous too, so the refusal is the call's answer rather than a task's first poll. The tool learns it runs as a task from its request context: the extension runs a task on a context of its own, so a context other than the one the selector saw the call arrive on is a task, and every way that can be wrong only shortens the wait. The extension (2.4.0) records nothing when an `McpProtocolException` escapes a task's call, and the task stays `working` until its time-to-live — verified, the stub throwing one leaves it so for as long as the test waits — so **a tool throws `McpException`, through `ToolErrors`, and never `McpProtocolException`** — the only one in `src/` is `ServedSkill`'s, for `skills/get` and `resources/read`, which are never tasks. `ToolTasks.EndFailedTasks`, a call-tool filter, is the safety net behind that rule: inside a task it answers any exception but a cancellation with a tool error, and synchronously it changes nothing. A wrongly typed argument does not need it: the SDK's binding fails with an exception the extension records, and `WaitForAnalysisTests` pins that. No task carries a `statusMessage`, because `IMcpTaskStore` has no transition that sets one. The analysis is done when the scope's `commit.sha` starts with `commit` (a SHA or a prefix of at least 7 hex characters, refused before any request otherwise), no Compute Engine task for the scope is queued or running, and the scope's last finished task, while `ce/component` still shows it, did not fail; a failed or cancelled task ends the wait as `FAILED` only when it was seen queued during the wait or finished after it began, because an older failure can be an earlier push's. Polls run 10 s apart, then a quarter longer each time up to 15 s, on the injected `TimeProvider` and through the shared client, and a poll SonarQube does not answer in time is one missed poll (C20). Once the analysis succeeded the gate is read the way `getQualityGateStatus` reads it. |
+| D37 | **`getDuplications` exists because the line half of the answer already ships.** It was a v1.1 candidate, left out as a question asked about once a quarter, whose file-level answer `listComponentMeasures` already gives. But `getFileCoverage` reports a file's `duplicatedLines`, and a failing duplicated-lines condition on new code — a condition of the default gate — then leaves an agent knowing which lines are duplicated and not what they repeat, which is the one thing it needs to factor them out. `api/duplications/show` answers it with *Browse* alone, anonymously on a public project. **The join is done here, and none of SonarQube's indirection survives it** (C21): a block names its file by `_ref`, a key into `files`, so each duplication becomes `blocks`, the file read's own line ranges, every one of them (two or more when the file repeats itself), and `copies`, the same code in other files as `path`, `from` and `to`, with `project` only when it is not the file read's. `from` and `to` are `getFileCoverage`'s words for an inclusive range, and `to` is `from + size - 1`; `blocks` is SonarQube's own word, the one `duplicated_blocks` counts. No key, uuid or project name is returned, and a path is the key minus its project's prefix, because a Maven-style project key carries a colon and the endpoint's published example puts a bare class name in `name`. The file read is a `path` and a `url`, as in `getFileCoverage`. An empty list carries a `note` saying SonarQube reports no duplicated block, so it reads as a fact about the file; the same empty answer comes back for a directory, and the note says that too. **The tool has no argument that narrows it, so it declares no bound and lists less** (D35): at most 100 copies (`ResultBudget.DuplicationCopies`), shared evenly between the duplications, each counting the rest of its own in `moreCopies`, and only the duplications holding the file's first 500 blocks (`DuplicationBlocks`), the rest left out whole and counted in the note, which points at `duplicatedLines` for every line. A duplication is never thinned of the file's own blocks, because they are what an agent edits. Copies are what grow: on 2026-11-28 the 25 most duplicated files of the 40 largest `apache` projects reached about 283,000 characters uncapped; capped, the largest answers 24,115, a `quartznet` file 331 to 704, and the largest answer the caps allow is 38,742 (`ResultBudgetTests`). The seven of the 25 with more than 500 blocks are lookup tables, generated code and SQL test scripts. **A pull request's 404 is explained where every 404 is**, in `ToolErrors.NotFound`: a pull request's analysis keeps only the files it changed, so a measure, source or duplication read of any other file answers in the words of an unknown pull request. The message says so whenever the call read a file or directory under `pullRequest`, which `ToolCallContext.PullRequest` carries; a read of the project itself keeps the ordinary advice. |
 
-Five tools that could plausibly exist do not, and the reasons are part of the design rather than an
-oversight. They are **v1.1 candidates**, not rejections:
+Four tools that could plausibly exist do not, and the reasons are part of the design rather than an
+oversight. They are **v1.1 candidates**, not rejections; a fifth, `getDuplications`, has since been
+added (D37):
 
 - **`searchRules`** — browsing the rule catalogue is not a coding-agent task. The *endpoint* is
   used, by `getRule`. A model that wants "all the rules about nullability" is better served by
@@ -101,9 +103,6 @@ oversight. They are **v1.1 candidates**, not rejections:
   needs the *See Source Code* permission and answers 404 rather than 403 without it, so the tool
   would spend a call to produce a confusing error. Leaving it out also keeps every response in the
   client JSON, with no plain-text path.
-- **`getDuplications`** — `duplicated_lines_density` through `listComponentMeasures` answers "where
-  is the duplication" at file granularity, which is enough to act on. The block detail needs a
-  `_ref`-into-`files` join for a question asked about once a quarter.
 - **`listProjectAnalyses`** — `listBranches` already carries `analysisDate` and `getMeasuresHistory`
   already carries the trend. Only VERSION events are unique to it.
 - **`getScmInfo`** — positional-array JSON (`[[line, author, date, revision], …]`) would need the
@@ -111,7 +110,7 @@ oversight. They are **v1.1 candidates**, not rejections:
   and for free.
 
 Other locked choices worth restating. Tool names are **camelCase verbNoun**
-(`getQualityGateStatus`) via `[McpServerTool(Name = …)]`, with a sentence-case `Title`. All twenty-four
+(`getQualityGateStatus`) via `[McpServerTool(Name = …)]`, with a sentence-case `Title`. All twenty-five
 are `OpenWorld = true` and `UseStructuredContent = true`. `Destructive` defaults to **true** in the
 SDK, so a non-destructive write must set it explicitly `false`, and a read tool must not set it at
 all (`ReadOnly` already says it changes nothing, and `ToolInventoryTests` asserts the hint's
@@ -131,7 +130,7 @@ of these four flags against what an MCP client actually receives, `Build.cs`'s `
 asserts the names again over a real `tools/list` in `SmokeTest`, and `AgentSkillTests` asserts that
 the shipped skill names them too.
 
-`Destructive` is blank on the nineteen read tools deliberately: `ReadOnly` already says they change
+`Destructive` is blank on the twenty read tools deliberately: `ReadOnly` already says they change
 nothing, so the SDK omits the hint and the test asserts its *absence*. On a write tool it is never
 blank — the SDK's default is `true`, so a non-destructive write that stays silent tells clients to
 prompt before every comment.
@@ -157,6 +156,7 @@ prompt before every comment.
 | `getMeasuresHistory` | MeasureReadTools | true | — | true | true |
 | `listMetrics` | MeasureReadTools | true | — | true | true |
 | `getFileCoverage` | MeasureReadTools | true | — | true | true |
+| `getDuplications` | MeasureReadTools | true | — | true | true |
 | `transitionIssue` | IssueWriteTools | false | **false** | **false** | true |
 | `assignIssue` | IssueWriteTools | false | **false** | true | true |
 | `addIssueComment` | IssueWriteTools | false | **false** | false | true |
@@ -309,6 +309,24 @@ from the fixture manifest.
 - **An issue reports its own scope**: `issues/search` puts `branch` or `pullRequest` on each issue of
   a non-main scope. `transitionIssue` re-reads an issue through that scope when `do_transition`'s
   response carries no transitions, because the key alone falls into C13.
+- **C21 — `duplications/show` names a block's file by reference, and a pull request holds only the
+  files it changed.** Each `duplications[].blocks[]` is `{from, size, _ref}`, covering `from` to
+  `from + size - 1`, and `_ref` is a key into the response's `files` object, whose entry carries the
+  file's `key`, its `project` and, on Cloud, its project-relative path as `name`. The endpoint's
+  published response example differs twice: a bare class name in `name`, and groups that span
+  projects, which none of the 32 files read on 2026-11-28 had. The file read is one of the entries,
+  and one group can hold two or three of its blocks. A directory or a project answers `200` with
+  `{"duplications":[],"files":{}}`, exactly as a file with no duplication does. Ten of the 25 most
+  duplicated `apache` files had exactly 100 groups and none had more, which looks like a cap, yet
+  each file's blocks in the answer added up to its `duplicated_blocks` measure every time, so the
+  answer and the measures describe the same set. Under `pullRequest`, a file the pull request changed
+  answers with its groups, and a partner it did not change comes back with `key`, `name` and
+  `pullRequest` and **no `project`**. A file it did not change at all is a **404**,
+  `Component '…' of pull request '…' not found`, in the same words as for a pull request that does not
+  exist, and `measures/component`, `measures/component_tree`, `measures/search_history` and
+  `sources/lines` answer the same; `issues/search` and `hotspots/search` answer such a file with an
+  empty `200` (all verified 2026-11-28 against `quartznet_quartznet` pull requests 4445 and 4435).
+  The catalogue's `uuid` parameter, exclusive with `key`, is deprecated and never sent.
 
 **Values and parameters**
 
@@ -713,7 +731,8 @@ src/SonarQube.Mcp/          One production project (D1); AssemblyName sonarqube-
                             FormBody (D24), PagedResult, SonarApiException
   Http/Models/              Wire DTOs and SonarWireJsonContext (explicit [JsonPropertyName] on
                             every property; never chained into the MCP JSON options), CeDtos.cs
-                            among them for the Compute Engine queue behind getAnalysisStatus
+                            among them for the Compute Engine queue behind getAnalysisStatus and
+                            DuplicationDtos.cs for getDuplications' _ref join (C21)
   Json/                     SonarDateTimeOffsetConverter — the one converter (+0000 timestamps)
   Tools/                    ProjectReadTools, IssueReadTools, MeasureReadTools, IssueWriteTools,
                             ToolDefaults, ToolErrors, ResultMapper, ComponentKeys,
@@ -855,18 +874,19 @@ or by scanning the source tree. Do not delete one to make a change pass:
   `anthropic/maxResultSizeChars` declarations `tools/list` publishes to a frozen table of four —
   every other tool declares none — and drives each of the four through `InMemorySession`
   with a response built from captured rows to its default ceiling, measuring the text block and the
-  `structuredContent` alike against the bound the tool publishes. `ResultEscapingTests` asserts over
+  `structuredContent` alike against the bound the tool publishes. `getDuplications`, which declares
+  none, is driven at the largest answer its two caps allow (D37). `ResultEscapingTests` asserts over
   the same path that the text block carries `< > & ' +` and non-ASCII characters as they are.
 
 `SmokeTest` is the end-to-end check the unit tests cannot be: it publishes the Native AOT binary,
 spawns it, and drives real exchanges over stdio on **both protocol revisions**. On 2025-06-18 it runs
 an `initialize` / `notifications/initialized` / `tools/list` exchange **twice**, plus one `tools/call`
 with a mis-cased argument, which must come back as D33's refusal naming the right spelling. The first
-leg runs with a clean environment and asserts `serverInfo.name` and all twenty-four tool names; the
-second sets `SONARQUBE_MCP_READ_ONLY=1` and asserts exactly the nineteen read names with none of the
+leg runs with a clean environment and asserts `serverInfo.name` and all twenty-five tool names; the
+second sets `SONARQUBE_MCP_READ_ONLY=1` and asserts exactly the twenty read names with none of the
 five writes. The third leg is 2026-07-28, which has no `initialize`: every request carries the
 revision's `_meta` keys, `server/discover` must name the server and declare the skills and tasks
-extensions and `resources`, `tools/list` must list all twenty-four names, the same `tools/call` must get the same
+extensions and `resources`, `tools/list` must list all twenty-five names, the same `tools/call` must get the same
 refusal, and `skills/list` must return exactly `sonarqube-code-quality`, with a manifest whose digest
 and size are the repository file's (D34). The size of `tools/list` on each revision goes to the log
 and the build summary. Every leg runs with no token configured, which also proves the exchanges
