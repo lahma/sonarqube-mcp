@@ -1,3 +1,50 @@
+# 1.4.0
+
+- **New: `waitForAnalysis`.** After a push, it waits until SonarQube has finished analysing that
+  commit on its branch or pull request, then reports how the analysis ended and, on success, the
+  quality gate - a green scanner step in CI only means the report was uploaded. A client that
+  supports MCP tasks (Claude Code 2.1.304 and later, over protocol 2026-07-28) gets it as a task
+  that waits up to 30 minutes while the agent keeps working; any other client stops waiting after
+  25 seconds, gets what it saw and calls again. `getAnalysisStatus` still answers at once. It adds
+  `ModelContextProtocol.Extensions.Tasks` 2.4.0, pinned exactly like the SDK.
+- **The server serves its workflow skill over MCP.** An install through `dnx`, `claude mcp add` or
+  an `.mcp.json` now brings the `sonarqube-code-quality` playbook with the tools: Claude Code 2.1.331
+  and later lists it as `<server>:sonarqube-code-quality` over protocol 2026-07-28. It is served on
+  the core SDK by hand, which costs the binary 39 KB where the SDK's Skills package would have cost
+  2.7 MB. `SONARQUBE_MCP_SKILLS=off` turns it off, and the Claude Code plugin does, because it
+  installs the same skill itself. After an install or an upgrade, run
+  `dnx mcp-sonarqube@1.4.0 --yes -- status` once, so that a slow first start does not leave Claude
+  Code on the older protocol, without the skill or tasks.
+- **Results are smaller, so they stay inline in Claude Code**, which saves a result of more than
+  50,000 characters to a file, where single-line JSON is as good as lost. Issues no longer carry
+  `component` (their `file` is the path every `component` argument takes) or the legacy `severity`
+  and `type` (`impacts` is the severity), and search rows no longer carry `project`. The rows of
+  `listComponents` and `listComponentMeasures` drop `name` and `url`, and `listComponentMeasures`
+  maps metric keys to `values` and `newCodeValues`. `getFileCoverage`'s `lines` lists only the lines
+  with a hit or branch count, so a whole 1,111-line file went from 55,006 characters to 7,288.
+- **The four tools that can still pass 50,000 characters at their ceiling declare how large they
+  get** (`anthropic/maxResultSizeChars`), so Claude Code shows those results inline too:
+  `searchIssues`, `listComponentMeasures`, `listPullRequests` and `getFileCoverage`.
+- **New: the analysed commit.** `listPullRequests` reports each entry's `commitSha` - compare it with
+  the checkout's `HEAD` to tell an analysis of your push from an earlier one - and
+  `getAnalysisStatus` reports the `analysisId` each finished task produced.
+- **New: what new code is.** `getComponentMeasures` and `listComponentMeasures` report the branch's
+  `newCodePeriod` (its mode, since when, and its parameter), and a note says why `new_*` metrics are
+  missing on a branch without one, or that a pull request's new code is its diff.
+- **`getRule` no longer reports a rule's own `type` and `severity`**, which `rules/search` deprecated
+  on 21 August 2026; its `impacts` remain.
+- **Security hotspots are half migrated.** One project can hold hotspots and issues tagged
+  `former-hotspot` at once, and the tool descriptions, the skill and the README now say that a
+  security review reads both.
+- **Fixed: a SonarQube request that timed out was reported as if the caller had cancelled it.** It
+  is now a timeout error naming `SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS`.
+- The result text uses relaxed JSON escaping, which is 1-3% shorter in clients that read the text
+  block; Claude Code reads the structured result and is unaffected. The parameter descriptions
+  several tools share are written once, which takes 5.8 KB off `tools/list` before the new tool.
+- Build: SmokeTest also drives protocol 2026-07-28 against every shipped binary (`server/discover`,
+  `tools/list`, the mis-cased argument refusal, `skills/list` and the tasks extension), and
+  `sonarqube-mcp help` counts the read tools correctly.
+
 # 1.3.0
 
 - **`dnx` now runs the native binary.** The NuGet package is now a set of RID-specific tool
