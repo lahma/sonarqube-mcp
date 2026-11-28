@@ -9,6 +9,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Xml.Linq;
 
@@ -84,11 +85,33 @@ partial class Build
     /// <summary>The service-index resource the registry reads a package's README through.</summary>
     const string ReadmeUriTemplateResource = "ReadmeUriTemplate/6.13.0";
 
+    /// <summary>The service-index resource that names nuget.org's flat container: which versions it serves.</summary>
+    const string PackageBaseAddressResource = "PackageBaseAddress/3.0.0";
+
+    /// <summary>
+    /// The line <c>dotnet nuget push</c> writes for each answer to its PUT: the status code's name, the
+    /// URL and the time it took, as in <c>  Created https://www.nuget.org/api/v2/package/ 355ms</c>. The
+    /// name is <see cref="HttpStatusCode"/>'s, so unlike the sentences around it, it is never localized.
+    /// </summary>
+    static readonly Regex PushStatusLine = new(@"^\s*(?<status>[A-Za-z]+) https?://\S+ \d+ms\s*$", RegexOptions.CultureInvariant);
+
     /// <summary>How long the publish job waits for the release legs to upload their packages.</summary>
     static readonly TimeSpan ReleaseLegsTimeout = TimeSpan.FromMinutes(60);
 
-    /// <summary>How long the publish job waits for nuget.org to serve a pushed version's README.</summary>
-    static readonly TimeSpan NuGetReadmeTimeout = TimeSpan.FromMinutes(45);
+    /// <summary>
+    /// How long the publish job waits for nuget.org to serve a version it took: the pointer's README, or
+    /// a package whose push it did not answer with a success. A native RID package can still be
+    /// validating 15 minutes and more after its push.
+    /// </summary>
+    static readonly TimeSpan NuGetServeTimeout = TimeSpan.FromMinutes(45);
+
+    /// <summary>
+    /// How old the nuget.org API key may be when the pointer is pushed. The key lives 15-60 minutes, and
+    /// <c>Publish</c> can wait up to <see cref="NuGetServeTimeout"/> for a runtime package before the
+    /// pointer, so an older key is replaced first. Ten minutes is also far past the exchange's limit of
+    /// one key every 30 seconds.
+    /// </summary>
+    static readonly TimeSpan KeyReuseLimit = TimeSpan.FromMinutes(10);
 
     static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
@@ -121,9 +144,11 @@ partial class Build
         XDocument.Load(ServerProject).Descendants(name).Select(x => x.Value).SingleOrDefault()
             .NotNull($"{ServerProject} declares no <{name}>");
 
+    /// <summary>The pointer package's id for a null runtime, else the id of that runtime's package.</summary>
+    string PackageIdFor(string runtime) => runtime == null ? PackageId : $"{PackageId}.{runtime}";
+
     /// <summary>The pointer package for a null runtime, else the package for that runtime.</summary>
-    AbsolutePath PackageFile(string runtime) =>
-        PackagesDirectory / (runtime == null ? $"{PackageId}.{Version}.nupkg" : $"{PackageId}.{runtime}.{Version}.nupkg");
+    AbsolutePath PackageFile(string runtime) => PackagesDirectory / $"{PackageIdFor(runtime)}.{Version}.nupkg";
 
     Target Pack => _ => _
         .Description("Packs the pointer tool package and the framework-dependent 'any' fallback into " +
@@ -273,28 +298,42 @@ partial class Build
         {
             AssertPublishContext();
 
-            var runtimePackages = NativeRuntimes.Append("any").Select(PackageFile).ToList();
-            var pointer = PackageFile(null);
+            // The runtime packages; the pointer is the null runtime.
+            var runtimes = NativeRuntimes.Append("any").ToList();
 
-            foreach (var package in runtimePackages.Append(pointer))
+            foreach (var runtime in runtimes.Append(null))
             {
-                Assert.True(package.FileExists(),
-                    $"Refusing to publish an incomplete set: '{package.Name}' is missing from '{PackagesDirectory}'.");
+                Assert.True(PackageFile(runtime).FileExists(),
+                    $"Refusing to publish an incomplete set: '{PackageFile(runtime).Name}' is missing from '{PackagesDirectory}'.");
             }
 
             // Minted here rather than in an earlier target or job: the key lives 15-60 minutes and
             // one OIDC token mints exactly one key.
             var apiKey = GetTrustedPublishingApiKey();
+            var minted = DateTimeOffset.UtcNow;
+
+            using var nuget = new HttpClient();
+            nuget.DefaultRequestHeaders.UserAgent.ParseAdd(NuGetUserAgent);
 
             // The CLI resolves the pointer first and the package for the user's runtime second, so a
             // pointer that is live before its packages is an install that fails. Every runtime package
-            // therefore goes first, the pointer only once all of them went through, and the first
-            // failure stops the push. --skip-duplicate is what makes re-running a half-finished push safe.
-            PushPackages(runtimePackages, apiKey);
-            PushPackages([pointer], apiKey);
+            // therefore goes first, the pointer only once nuget.org took or serves all of them, and the
+            // first failure stops the push.
+            var notPushed = PushPackages(nuget, runtimes, apiKey);
+
+            if (DateTimeOffset.UtcNow - minted > KeyReuseLimit)
+            {
+                Log.Information("The nuget.org API key is older than {Limit} minutes; minting a fresh one for the pointer",
+                    KeyReuseLimit.TotalMinutes);
+                apiKey = GetTrustedPublishingApiKey();
+            }
+
+            notPushed.AddRange(PushPackages(nuget, [null], apiKey));
 
             ReportSummary(_ => _
-                .AddPair("Pushed", (runtimePackages.Count + 1).ToString())
+                .AddPair("Pushed", (runtimes.Count + 1 - notPushed.Count).ToString())
+                .AddPairWhenValueNotNull("Already on nuget.org",
+                    notPushed.Count == 0 ? null : string.Join(", ", notPushed.Select(x => x ?? "pointer")))
                 .AddPair("Version", Version));
         });
 
@@ -359,14 +398,91 @@ partial class Build
                 .AddPair("Version", Version));
         });
 
-    void PushPackages(IReadOnlyCollection<AbsolutePath> packages, string apiKey) =>
-        DotNetNuGetPush(_ => _
+    /// <summary>
+    /// Pushes the package of each runtime in turn (the null runtime is the pointer), stopping at the
+    /// first failure, and returns the runtimes whose push nuget.org did not answer with a success, once
+    /// it serves every one of them.
+    /// </summary>
+    /// <remarks>
+    /// <c>--skip-duplicate</c> is what makes re-running a half-finished push safe, and it skips every
+    /// <c>409</c>: the one for a version nuget.org already has, and the one for an id under another
+    /// owner's reserved prefix, which nuget.org never takes (D17). The push exits 0 for both and writes
+    /// the same "already exists" line; only the reason phrase tells them apart, and the push drops it.
+    /// So a package counts as pushed only on its own <c>Created</c> or <c>Accepted</c> line, the two
+    /// answers the push protocol calls a success, and any other is held to nuget.org serving that version.
+    /// </remarks>
+    List<string> PushPackages(HttpClient nuget, IReadOnlyCollection<string> runtimes, string apiKey)
+    {
+        var notPushed = new List<(string Runtime, string Answer)>();
+
+        foreach (var runtime in runtimes)
+        {
+            var output = DotNetNuGetPush(_ => _
                 .SetSource(NuGetSource)
                 .SetApiKey(apiKey)
                 .EnableSkipDuplicate()
-                .CombineWith(packages, (_, v) => _.SetTargetPath(v)),
-            degreeOfParallelism: 1,
-            completeOnFailure: false);
+                .SetTargetPath(PackageFile(runtime)));
+
+            // The last answer is the one that counts: a PUT that failed and was retried has several.
+            var answer = output
+                .Select(x => PushStatusLine.Match(x.Text))
+                .LastOrDefault(x => x.Success)?
+                .Groups["status"].Value;
+
+            if (answer is nameof(HttpStatusCode.Created) or nameof(HttpStatusCode.Accepted))
+            {
+                Log.Information("nuget.org took {Package} ({Answer})", PackageFile(runtime).Name, answer);
+                continue;
+            }
+
+            Log.Warning("nuget.org answered the push of {Package} with {Answer}, not a success; checking that it serves {Id} {Version}",
+                PackageFile(runtime).Name, answer ?? "no status line", PackageIdFor(runtime), Version);
+            notPushed.Add((runtime, answer));
+        }
+
+        foreach (var (runtime, answer) in notPushed)
+        {
+            WaitUntilServed(nuget, runtime, answer);
+        }
+
+        return notPushed.Select(x => x.Runtime).ToList();
+    }
+
+    /// <summary>
+    /// Polls nuget.org's flat container until it lists this version of the runtime's package. That is
+    /// what tells a push nuget.org did not answer with a success because it already had the package from
+    /// one it refused.
+    /// </summary>
+    void WaitUntilServed(HttpClient nuget, string runtime, string answer)
+    {
+        var url = $"{NuGetResource(nuget, PackageBaseAddressResource)}{PackageIdFor(runtime).ToLowerInvariant()}/index.json";
+        var version = Version.ToLowerInvariant();
+        var deadline = DateTimeOffset.UtcNow + NuGetServeTimeout;
+
+        while (true)
+        {
+            using var response = nuget.GetAsync(url).GetAwaiter().GetResult();
+            if (response.IsSuccessStatusCode &&
+                JsonNode.Parse(response.Content.ReadAsStringAsync().GetAwaiter().GetResult())!["versions"]!.AsArray()
+                    .Any(x => x!.GetValue<string>() == version))
+            {
+                Log.Information("nuget.org already serves {Id} {Version}", PackageIdFor(runtime), Version);
+                return;
+            }
+
+            Assert.True(DateTimeOffset.UtcNow < deadline,
+                $"nuget.org answered the push of {PackageFile(runtime).Name} with {answer ?? "no status line"}, not a " +
+                $"success (201 or 202), and after {NuGetServeTimeout.TotalMinutes:0} minutes it still does not list {Version} at {url}. " +
+                "--skip-duplicate skips every 409, and nuget.org answers 409 both for a version it already has and for " +
+                "an id under another owner's reserved prefix, which it never takes (AGENTS.md D17). If an earlier run " +
+                "pushed this package and nuget.org is still validating it, re-run Publish once it is listed; otherwise " +
+                "nuget.org refused it.");
+
+            Log.Information("Waiting for nuget.org to serve {Id} {Version} ({Status})",
+                PackageIdFor(runtime), Version, (int) response.StatusCode);
+            Thread.Sleep(PollInterval);
+        }
+    }
 
     /// <summary>Unpacks a package into its own folder under artifacts/package-check.</summary>
     AbsolutePath ExtractPackage(AbsolutePath package)
@@ -451,16 +567,11 @@ partial class Build
     /// <summary>Polls the README nuget.org serves for this version until it carries the registry's ownership marker.</summary>
     void WaitForPackageReadme(HttpClient client, string serverName)
     {
-        var index = JsonNode.Parse(client.GetStringAsync(NuGetSource).GetAwaiter().GetResult())!;
-        var template = index["resources"]!.AsArray()
-            .FirstOrDefault(x => x!["@type"]!.GetValue<string>() == ReadmeUriTemplateResource)
-            .NotNull($"nuget.org's service index has no {ReadmeUriTemplateResource}")!["@id"]!.GetValue<string>();
-
-        var url = template
+        var url = NuGetResource(client, ReadmeUriTemplateResource)
             .Replace("{lower_id}", PackageId.ToLowerInvariant(), StringComparison.Ordinal)
             .Replace("{lower_version}", Version.ToLowerInvariant(), StringComparison.Ordinal);
         var marker = $"mcp-name: {serverName}";
-        var deadline = DateTimeOffset.UtcNow + NuGetReadmeTimeout;
+        var deadline = DateTimeOffset.UtcNow + NuGetServeTimeout;
 
         while (true)
         {
@@ -474,13 +585,19 @@ partial class Build
             }
 
             Assert.True(DateTimeOffset.UtcNow < deadline,
-                $"nuget.org still did not serve {url} after {NuGetReadmeTimeout.TotalMinutes:0} minutes; the package is " +
+                $"nuget.org still did not serve {url} after {NuGetServeTimeout.TotalMinutes:0} minutes; the package is " +
                 "pushed, and this target can be re-run alone once it does.");
 
             Log.Information("Waiting for nuget.org to serve the {Version} README ({Status})", Version, (int) response.StatusCode);
             Thread.Sleep(PollInterval);
         }
     }
+
+    /// <summary>The URL nuget.org's service index names for a resource type.</summary>
+    static string NuGetResource(HttpClient client, string type) =>
+        GetJson(client, NuGetSource)["resources"]!.AsArray()
+            .FirstOrDefault(x => x!["@type"]!.GetValue<string>() == type)
+            .NotNull($"nuget.org's service index has no {type}")!["@id"]!.GetValue<string>();
 
     static JsonNode GetJson(HttpClient client, string url)
     {
