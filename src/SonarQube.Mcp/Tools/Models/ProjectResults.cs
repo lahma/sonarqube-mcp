@@ -368,7 +368,10 @@ internal sealed record AnalysisWaitResult
     /// </summary>
     public AnalysisTask? LastTask { get; init; }
 
-    /// <summary>The scope's quality gate, read once the analysis has finished successfully.</summary>
+    /// <summary>
+    /// The scope's quality gate, read once the analysis has finished successfully. Absent when that
+    /// read failed, which the note explains.
+    /// </summary>
     public QualityGateResult? QualityGate { get; init; }
 
     /// <summary>What the state means for the caller's next move.</summary>

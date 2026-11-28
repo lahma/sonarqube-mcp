@@ -6,7 +6,9 @@ namespace SonarQube.Mcp.Tools.Models;
 /// <remarks>
 /// <see cref="AvailableTransitions"/> is the reason this result is structured rather than a
 /// confirmation string: it says what can be done to the issue <em>next</em>, which is exactly what a
-/// caller that just changed its state needs and would otherwise have to fetch again.
+/// caller that just changed its state needs and would otherwise have to fetch again. When it has to
+/// be read back and the read fails, the transition still stands (D38): the list is absent rather than
+/// empty, and <see cref="Note"/> says so.
 /// </remarks>
 internal sealed record IssueTransitionResult
 {
@@ -31,8 +33,17 @@ internal sealed record IssueTransitionResult
     /// <summary>The line.</summary>
     public int? Line { get; init; }
 
-    /// <summary>The transitions that are legal from the issue's new state.</summary>
-    public IReadOnlyList<string> AvailableTransitions { get; init; } = [];
+    /// <summary>
+    /// The transitions that are legal from the issue's new state. Absent when they could not be read
+    /// back, which <see cref="Note"/> explains.
+    /// </summary>
+    public IReadOnlyList<string>? AvailableTransitions { get; init; }
+
+    /// <summary>
+    /// Present only when the transition was applied but the issue could not be read back afterwards:
+    /// what is missing, why, and which call reads it.
+    /// </summary>
+    public string? Note { get; init; }
 
     /// <summary>The issue's page in SonarQube.</summary>
     public string? Url { get; init; }
@@ -91,7 +102,9 @@ internal sealed record IssueCommentResult
 /// <remarks>
 /// <c>hotspots/change_status</c> answers <c>204</c> with no body, so this is read back from
 /// <c>hotspots/show</c>: the returned state is what SonarQube actually stored, not an echo of what
-/// was asked for.
+/// was asked for. When that read fails the status is recorded all the same (D38), so the result
+/// carries the status and resolution that were requested, nothing only the read-back knows, and a
+/// <see cref="Note"/> saying so.
 /// </remarks>
 internal sealed record HotspotStatusResult
 {
@@ -112,6 +125,12 @@ internal sealed record HotspotStatusResult
 
     /// <summary>The line.</summary>
     public int? Line { get; init; }
+
+    /// <summary>
+    /// Present only when the status was recorded but the hotspot could not be read back afterwards:
+    /// why, and which call reads it.
+    /// </summary>
+    public string? Note { get; init; }
 
     /// <summary>The hotspot's page in SonarQube.</summary>
     public string? Url { get; init; }

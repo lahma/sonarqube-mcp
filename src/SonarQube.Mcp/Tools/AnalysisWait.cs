@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 using SonarQube.Mcp.Http;
 using SonarQube.Mcp.Http.Models;
 
@@ -57,8 +59,10 @@ internal sealed record AnalysisWaitOutcome(string State, AnalysisObservation Las
 /// </para>
 /// <para>
 /// The reads go through the shared client, so they are authenticated and retried like any other. A
-/// read SonarQube does not answer within the request timeout is one missed poll: the next poll reads
-/// again, and only a wait in which no read was answered at all ends in the timeout error.
+/// look SonarQube does not answer — a server error or a <c>429</c> that outlasted the retries, a
+/// timeout, the network — is one missed poll (D38): the next poll reads again, and only a wait in
+/// which no look was answered at all ends, with the last such failure. A refusal is an answer, and
+/// ends the wait with its error.
 /// </para>
 /// </remarks>
 internal static class AnalysisWait
@@ -126,7 +130,7 @@ internal static class AnalysisWait
         var delay = FirstPollDelay;
 
         AnalysisObservation? last = null;
-        OperationCanceledException? lastTimeout = null;
+        Exception? lastFailure = null;
 
         while (true)
         {
@@ -134,10 +138,13 @@ internal static class AnalysisWait
             {
                 last = await ObserveAsync(client, project, scope, cancellationToken).ConfigureAwait(false);
             }
-            catch (OperationCanceledException timeout) when (ToolErrors.IsTimeout(timeout, cancellationToken))
+            catch (Exception failure) when (FollowUpFailure.IsTransient(failure, cancellationToken))
             {
-                ToolErrors.LogSurvivedTimeout(new ToolCallContext(ToolTasks.WaitForAnalysis, project), timeout);
-                lastTimeout = timeout;
+                // D38: the analysis goes on whether or not one look at it was answered, so the look
+                // counts and the next one is made as scheduled, judged on what the wait last saw. Any
+                // other refusal is SonarQube's answer about the scope and ends the wait.
+                ToolErrors.LogMissedPoll(new ToolCallContext(ToolTasks.WaitForAnalysis, project), failure);
+                lastFailure = failure;
             }
 
             var waited = clock.GetUtcNow() - started;
@@ -145,10 +152,14 @@ internal static class AnalysisWait
 
             if (state is Analysed or Failed || waited >= bound)
             {
-                // A wait in which SonarQube answered no read at all has nothing to report but that.
-                return last is null
-                    ? throw lastTimeout!
-                    : new AnalysisWaitOutcome(state!, last, waited);
+                if (last is null)
+                {
+                    // A wait in which SonarQube answered no look at all has nothing to report but its
+                    // last failure.
+                    ExceptionDispatchInfo.Throw(lastFailure!);
+                }
+
+                return new AnalysisWaitOutcome(state!, last, waited);
             }
 
             var remaining = bound - waited;

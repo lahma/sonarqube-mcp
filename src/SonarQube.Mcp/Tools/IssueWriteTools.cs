@@ -99,10 +99,23 @@ internal sealed class IssueWriteTools
             // The operation response usually carries the new transitions already. When it does not,
             // one extra read is worth it: without them the caller has no way to know what it can do
             // next except by trying transitions and reading the failures.
-            var transitions = response.Issue?.Transitions
-                ?? await ReadTransitionsAsync(client, key, response.Issue, cancellationToken).ConfigureAwait(false);
+            if (response.Issue?.Transitions is { } transitions)
+            {
+                return ResultMapper.Transition(response, transitions, options.BaseUrlText);
+            }
 
-            return ResultMapper.Transition(response, transitions, options.BaseUrlText);
+            try
+            {
+                var reread = await ReadTransitionsAsync(client, key, response.Issue, cancellationToken).ConfigureAwait(false);
+
+                return ResultMapper.Transition(response, reread, options.BaseUrlText);
+            }
+            catch (Exception failure) when (FollowUpFailure.IsUnreadableReadBack(failure, cancellationToken))
+            {
+                // D38: SonarQube applied the transition and answered with the new state. Reported as an
+                // error, the transition would invite a second one, which fails as illegal from that state.
+                return ResultMapper.TransitionNotReadBack(response, FollowUpFailure.Describe(failure), options.BaseUrlText);
+            }
         }, cancellationToken).ConfigureAwait(false);
     }
 
@@ -239,9 +252,18 @@ internal sealed class IssueWriteTools
                 .ChangeHotspotStatusAsync(key, target.Status, target.Resolution, comment, cancellationToken)
                 .ConfigureAwait(false);
 
-            var hotspot = await client.ShowHotspotAsync(key, cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var hotspot = await client.ShowHotspotAsync(key, cancellationToken).ConfigureAwait(false);
 
-            return ResultMapper.HotspotStatus(hotspot, options.BaseUrlText);
+                return ResultMapper.HotspotStatus(hotspot, options.BaseUrlText);
+            }
+            catch (Exception failure) when (FollowUpFailure.IsUnreadableReadBack(failure, cancellationToken))
+            {
+                // D38: the 204 means the status is recorded, whatever the read-back says afterwards.
+                return ResultMapper.HotspotStatusNotReadBack(
+                    key, target.Status, target.Resolution, FollowUpFailure.Describe(failure));
+            }
         }, cancellationToken).ConfigureAwait(false);
     }
 

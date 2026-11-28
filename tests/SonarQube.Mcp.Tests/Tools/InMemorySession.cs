@@ -48,12 +48,17 @@ internal sealed class InMemorySession : IAsyncDisposable
     /// The clock the tools wait on, for a test of <c>waitForAnalysis</c> whose minutes must pass
     /// without real time. Left out, the server keeps the system clock.
     /// </param>
+    /// <param name="retryClock">
+    /// The clock <paramref name="transport"/>'s retry pipeline backs off on, for a test whose failure
+    /// is retried before it reaches the tool. Left out, the backoff takes real time.
+    /// </param>
     internal static async Task<InMemorySession> StartAsync(
         SonarQubeMcpOptions options,
         CancellationToken cancellationToken,
         McpClientOptions? clientOptions = null,
         HttpMessageHandler? transport = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        TimeProvider? retryClock = null)
     {
         var toServer = new Pipe();
         var toClient = new Pipe();
@@ -66,7 +71,7 @@ internal sealed class InMemorySession : IAsyncDisposable
         {
             // The container resolves the last registration, so this replaces the production client
             // and leaves the rest of AddServer's registration as it is.
-            services.AddSingleton(_ => TestClient.Create(transport, options: options));
+            services.AddSingleton(_ => TestClient.Create(transport, retryClock, options));
         }
 
         if (clock is not null)
