@@ -1043,7 +1043,8 @@ last status line, `  Created https://www.nuget.org/api/v2/package/ 355ms`, whose
 `HttpStatusCode` name and never localized. `Created` or `Accepted`, the two answers the push protocol
 calls a success, counts as pushed. Any other answer is held to nuget.org's flat container listing the
 version: `Publish` waits while nuget.org validates it, as `PublishMcpRegistry` waits for the README,
-and fails if it never appears, before the pointer goes out. So the summary is the proof of a push:
+and fails if it never appears, before the pointer goes out. That wait can outlast the key, so a key
+older than ten minutes is replaced before the pointer is pushed. So the summary is the proof of a push:
 `Pushed: 7` for a release, and a re-run also names what was `Already on nuget.org`.
 
 Setting up the policy on nuget.org is manual and must exist **before** the first tag: Trusted

@@ -105,6 +105,14 @@ partial class Build
     /// </summary>
     static readonly TimeSpan NuGetServeTimeout = TimeSpan.FromMinutes(45);
 
+    /// <summary>
+    /// How old the nuget.org API key may be when the pointer is pushed. The key lives 15-60 minutes, and
+    /// <c>Publish</c> can wait up to <see cref="NuGetServeTimeout"/> for a runtime package before the
+    /// pointer, so an older key is replaced first. Ten minutes is also far past the exchange's limit of
+    /// one key every 30 seconds.
+    /// </summary>
+    static readonly TimeSpan KeyReuseLimit = TimeSpan.FromMinutes(10);
+
     static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
 
     [Parameter("nuget.org profile name of the account that owns the trusted publishing policy " +
@@ -302,15 +310,24 @@ partial class Build
             // Minted here rather than in an earlier target or job: the key lives 15-60 minutes and
             // one OIDC token mints exactly one key.
             var apiKey = GetTrustedPublishingApiKey();
+            var minted = DateTimeOffset.UtcNow;
 
             using var nuget = new HttpClient();
             nuget.DefaultRequestHeaders.UserAgent.ParseAdd(NuGetUserAgent);
 
             // The CLI resolves the pointer first and the package for the user's runtime second, so a
             // pointer that is live before its packages is an install that fails. Every runtime package
-            // therefore goes first, the pointer only once all of them went through, and the first
-            // failure stops the push.
+            // therefore goes first, the pointer only once nuget.org took or serves all of them, and the
+            // first failure stops the push.
             var notPushed = PushPackages(nuget, runtimes, apiKey);
+
+            if (DateTimeOffset.UtcNow - minted > KeyReuseLimit)
+            {
+                Log.Information("The nuget.org API key is older than {Limit} minutes; minting a fresh one for the pointer",
+                    KeyReuseLimit.TotalMinutes);
+                apiKey = GetTrustedPublishingApiKey();
+            }
+
             notPushed.AddRange(PushPackages(nuget, [null], apiKey));
 
             ReportSummary(_ => _
