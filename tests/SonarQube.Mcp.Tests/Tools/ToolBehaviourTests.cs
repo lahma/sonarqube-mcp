@@ -54,8 +54,9 @@ public class ToolBehaviourTests
 
     /// <summary>
     /// The project the three coverage fixtures came from: public, anonymously readable, and outside
-    /// this organization on purpose — <c>quartznet</c> publishes no coverage report, so none of the
-    /// coverage-bearing shapes can be captured from it. See <c>Fixtures/MANIFEST.md</c>.
+    /// this organization on purpose — <c>quartznet</c> published no coverage report when they were
+    /// captured (2026-08-22), so none of the coverage-bearing shapes could be captured from it. See
+    /// <c>Fixtures/MANIFEST.md</c>.
     /// </summary>
     private const string CoverageProject = "apache_creadur-rat";
 
@@ -1814,8 +1815,8 @@ public class ToolBehaviourTests
     /// An empty ranking is a statement about the metric that was ranked by, and about nothing else.
     /// </summary>
     /// <remarks>
-    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> — a
-    /// project that publishes none — answered zero components and <c>missingMetrics</c>
+    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> on
+    /// 2026-08-22, when that project published none, answered zero components and <c>missingMetrics</c>
     /// <c>["coverage","ncloc"]</c>, while that project's <c>ncloc</c> is 120,338.
     /// <c>metricSortFilter=withMeasuresOnly</c> had removed every row before any metric could appear
     /// on one, so the diff was reporting the absence of rows as the absence of measurement.
