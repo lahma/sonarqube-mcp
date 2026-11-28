@@ -151,18 +151,45 @@ public class ResultBudgetTests
         Assert.That(size, Is.LessThan(ResultBudget.InlineLimit));
     }
 
+    /// <summary>
+    /// waitForAnalysis declares no bound (D36): its result is one record and, once the analysis
+    /// succeeded, the gate. Built far past anything seen live - a gate of forty failing conditions, where
+    /// the red gate captured from <c>apache_creadur-rat</c> has six, and a last task carrying twenty
+    /// scanner warnings of 300 characters - it stays under the inline limit with half of it to spare.
+    /// </summary>
+    [Test]
+    public async Task AFinishedWaitWithAFortyConditionGateStaysWellUnderTheInlineLimit()
+    {
+        const string Sha = "3f2a9c41d07b6e58a1c2f4e9b0d3a6c7e8f91b2d";
+
+        var (size, bound) = await MeasureAsync(
+            "waitForAnalysis",
+            $$"""{"commit":"{{Sha}}","pullRequest":"749"}""",
+            FinishedTask(pullRequest: "749", warnings: 20, warningLength: 300),
+            PullRequestAt("749", Sha),
+            RedGate(conditions: 40));
+
+        Assert.That(bound, Is.EqualTo(ResultBudget.InlineLimit));
+        Assert.That(size, Is.LessThanOrEqualTo(ResultBudget.InlineLimit / 2));
+    }
+
     // ------------------------------------------------------------------ measurement
 
     /// <summary>
-    /// Calls the tool over the protocol against one stubbed response, and returns the larger of its
-    /// two renderings with the bound the tool publishes: Claude Code's default when it publishes none.
+    /// Calls the tool over the protocol against stubbed responses, served in the order given, and
+    /// returns the larger of its two renderings with the bound the tool publishes: Claude Code's default
+    /// when it publishes none.
     /// </summary>
-    private static async Task<(int Size, int Bound)> MeasureAsync(string tool, string arguments, string response)
+    private static async Task<(int Size, int Bound)> MeasureAsync(string tool, string arguments, params string[] responses)
     {
         var cancellationToken = TestContext.CurrentContext.CancellationToken;
 
         using var handler = new StubHttpMessageHandler();
-        handler.EnqueueJson(response);
+
+        foreach (var response in responses)
+        {
+            handler.EnqueueJson(response);
+        }
 
         await using var session = await InMemorySession.StartAsync(
             ToolTestHost.CreateOptions(logLevel: "Warning"), cancellationToken, transport: handler);
@@ -222,6 +249,56 @@ public class ResultBudgetTests
     }
 
     // ------------------------------------------------------------------ ceiling-sized responses
+
+    /// <summary>
+    /// <c>ce/component</c> with nothing queued and the pull request's analysis finished, carrying
+    /// <paramref name="warnings"/> warning texts - the most a task reports, to a token allowed to read them.
+    /// </summary>
+    private static string FinishedTask(string pullRequest, int warnings, int warningLength) =>
+        new JsonObject
+        {
+            ["queue"] = new JsonArray(),
+            ["current"] = new JsonObject
+            {
+                ["id"] = "AaIhl2attKbJNLyCqiS2",
+                ["type"] = "REPORT",
+                ["componentKey"] = ToolTestHost.Project,
+                ["analysisId"] = "0aebdb2f-1bb6-4058-9667-9a54f357d24a",
+                ["status"] = "SUCCESS",
+                ["submittedAt"] = "2026-11-28T09:58:20+0000",
+                ["startedAt"] = "2026-11-28T09:58:20+0000",
+                ["executedAt"] = "2026-11-28T09:58:29+0000",
+                ["executionTimeMs"] = 9073,
+                ["pullRequest"] = pullRequest,
+                ["warningCount"] = warnings,
+                ["warnings"] = new JsonArray([.. Enumerable.Range(1, warnings).Select(index =>
+                    (JsonNode)(index.ToString(CultureInfo.InvariantCulture) + ": " + new string('w', warningLength)))]),
+            },
+        }.ToJsonString();
+
+    /// <summary><c>project_pull_requests/list</c> holding the one pull request, analysed at <paramref name="sha"/>.</summary>
+    private static string PullRequestAt(string key, string sha)
+    {
+        var pullRequest = JsonNode.Parse(SonarFixtures.Read("project-pull-requests-list.json"))!["pullRequests"]![0]!.DeepClone();
+        pullRequest["key"] = key;
+        pullRequest["commit"] = new JsonObject { ["sha"] = sha };
+
+        return new JsonObject { ["pullRequests"] = new JsonArray(pullRequest) }.ToJsonString();
+    }
+
+    /// <summary>The captured red gate, its conditions repeated to <paramref name="conditions"/>, every one failing.</summary>
+    private static string RedGate(int conditions)
+    {
+        var response = JsonNode.Parse(SonarFixtures.Read("measures-component-quality-gate-error.json"))!;
+        var details = response["component"]!["measures"]!.AsArray()
+            .Single(measure => measure!["metric"]!.GetValue<string>() == "quality_gate_details")!;
+        var gate = JsonNode.Parse(details["value"]!.GetValue<string>())!;
+
+        gate["conditions"] = Repeat(gate["conditions"]!.AsArray(), conditions, (condition, _) => condition["level"] = "ERROR");
+        details["value"] = gate.ToJsonString();
+
+        return response.ToJsonString();
+    }
 
     /// <summary>The captured issue page, its rows repeated to <paramref name="count"/> with distinct keys.</summary>
     private static string Issues(int count)

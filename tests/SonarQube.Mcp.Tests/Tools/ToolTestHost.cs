@@ -15,7 +15,7 @@ using SonarQube.Mcp.Tools;
 namespace SonarQube.Mcp.Tests.Tools;
 
 /// <summary>
-/// Shared scaffolding for the tool-layer tests: the four tool classes, the nineteen
+/// Shared scaffolding for the tool-layer tests: the four tool classes, the
 /// <see cref="McpServerTool"/> instances built exactly the way the server builds them, and the
 /// collaborators the tool methods take as plain parameters.
 /// </summary>
@@ -155,6 +155,7 @@ internal static class ToolTestHost
         var options = CreateOptions();
 
         services.AddSingleton(options);
+        services.AddSingleton(TimeProvider.System);
         services.AddSingleton(_ => new SonarApiClient(
             options,
             new StaticTokenCredential(options),

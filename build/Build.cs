@@ -69,6 +69,7 @@ partial class Build : FalloutBuild,
         "listPullRequests",
         "getQualityGateStatus",
         "getAnalysisStatus",
+        "waitForAnalysis",
         "searchIssues",
         "summarizeIssues",
         "getIssue",
@@ -415,7 +416,9 @@ partial class Build : FalloutBuild,
     /// learns what the server offers. It is the only revision Claude Code loads MCP skills over, so it
     /// is where the served skill (D34) is proven: the extension declared, the skill listed, and its
     /// manifest describing the repository's file byte for byte - which also proves the file survived
-    /// into the native binary as the embedded resource the server reads.
+    /// into the native binary as the embedded resource the server reads. It is also the only revision
+    /// with MCP tasks, so it is where the tasks extension <c>waitForAnalysis</c> runs under (D36) must
+    /// be declared.
     /// </remarks>
     int Discover(ServerUnderTest server)
     {
@@ -437,6 +440,8 @@ partial class Build : FalloutBuild,
             capabilities.TryGetProperty("extensions", out var extensions) &&
             extensions.TryGetProperty("io.modelcontextprotocol/skills", out _),
             $"server/discover declared no io.modelcontextprotocol/skills extension: {capabilities}");
+        Assert.True(extensions.TryGetProperty("io.modelcontextprotocol/tasks", out _),
+            $"server/discover declared no io.modelcontextprotocol/tasks extension, which waitForAnalysis runs as a task under (D36): {capabilities}");
         Assert.True(capabilities.TryGetProperty("resources", out _),
             $"server/discover declared no resources capability, which the skills extension requires: {capabilities}");
 

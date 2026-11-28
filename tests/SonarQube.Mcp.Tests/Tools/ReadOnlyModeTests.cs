@@ -55,7 +55,7 @@ public class ReadOnlyModeTests
 
     /// <summary>
     /// The claim that matters to a client: the tool collection a read-only server publishes contains
-    /// none of the five write names, and exactly the eighteen read ones.
+    /// none of the five write names, and exactly the nineteen read ones.
     /// </summary>
     [Test]
     public void TheReadOnlyToolCollectionContainsNoWriteTool()
@@ -63,7 +63,7 @@ public class ReadOnlyModeTests
         var tools = ToolTestHost.BuildTools(McpServerSetup.ToolTypesFor(ToolTestHost.CreateOptions(readOnly: true)));
         var names = tools.Select(tool => tool.ProtocolTool.Name).ToArray();
 
-        Assert.That(names.Length, Is.EqualTo(18));
+        Assert.That(names.Length, Is.EqualTo(19));
 
         foreach (var write in WriteToolNames)
         {
@@ -79,7 +79,7 @@ public class ReadOnlyModeTests
         var tools = ToolTestHost.BuildTools(McpServerSetup.ToolTypesFor(ToolTestHost.CreateOptions()));
         var names = tools.Select(tool => tool.ProtocolTool.Name).ToArray();
 
-        Assert.That(names.Length, Is.EqualTo(23));
+        Assert.That(names.Length, Is.EqualTo(24));
 
         foreach (var write in WriteToolNames)
         {

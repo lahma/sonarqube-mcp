@@ -103,7 +103,7 @@ internal sealed class IssueWriteTools
                 ?? await ReadTransitionsAsync(client, key, response.Issue, cancellationToken).ConfigureAwait(false);
 
             return ResultMapper.Transition(response, transitions, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -143,7 +143,7 @@ internal sealed class IssueWriteTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Assign(response, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -189,7 +189,7 @@ internal sealed class IssueWriteTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Comment(response, text, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -242,7 +242,7 @@ internal sealed class IssueWriteTools
             var hotspot = await client.ShowHotspotAsync(key, cancellationToken).ConfigureAwait(false);
 
             return ResultMapper.HotspotStatus(hotspot, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Re-reads an issue for the transitions that are legal from its new state.</summary>
@@ -361,6 +361,6 @@ internal sealed class IssueWriteTools
                 .ConfigureAwait(false);
 
             return ResultMapper.BulkUpdate(response, keys, applied);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 }

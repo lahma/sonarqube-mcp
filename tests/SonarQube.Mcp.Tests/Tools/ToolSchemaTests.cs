@@ -28,7 +28,7 @@ namespace SonarQube.Mcp.Tests.Tools;
 public class ToolSchemaTests
 {
     /// <summary>Parameter names the SDK must never expose: they are bound from DI or the protocol.</summary>
-    private static readonly string[] NeverInSchema = ["client", "options", "cancellationToken"];
+    private static readonly string[] NeverInSchema = ["client", "options", "timeProvider", "request", "cancellationToken"];
 
     /// <summary>The four properties every paginated result carries, and no other result may.</summary>
     private static readonly string[] PagingEnvelope = ["page", "pageSize", "totalCount", "hasMore"];
@@ -60,6 +60,7 @@ public class ToolSchemaTests
     [TestCase("listPullRequests", "projectKey", "")]
     [TestCase("getQualityGateStatus", "projectKey,branch,pullRequest", "")]
     [TestCase("getAnalysisStatus", "projectKey", "")]
+    [TestCase("waitForAnalysis", "commit,projectKey,branch,pullRequest", "commit")]
     [TestCase(
         "searchIssues",
         "projectKey,component,branch,pullRequest,issueStatuses,impactSeverities,impactSoftwareQualities,rules,tags," +
@@ -232,6 +233,7 @@ public class ToolSchemaTests
     [TestCase("addIssueComment")]
     [TestCase("setHotspotStatus")]
     [TestCase("getAnalysisStatus")]
+    [TestCase("waitForAnalysis")]
     [TestCase("getIssueChangelog")]
     [TestCase("bulkUpdateIssues")]
     [TestCase("summarizeIssues")]

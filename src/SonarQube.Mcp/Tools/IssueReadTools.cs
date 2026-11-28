@@ -157,7 +157,7 @@ internal sealed class IssueReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.Issues(response, scope, paging.Page, paging.PageSize, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -246,7 +246,7 @@ internal sealed class IssueReadTools
                 ResultMapper.RuleNames(response.Rules),
                 scope,
                 options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -298,7 +298,7 @@ internal sealed class IssueReadTools
             }
 
             return ResultMapper.Rule(rules[0], requestedSections, context, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -374,7 +374,7 @@ internal sealed class IssueReadTools
 
             return ResultMapper.Hotspots(
                 response, project, scope, paging.Page, paging.PageSize, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -409,7 +409,7 @@ internal sealed class IssueReadTools
             var response = await client.ShowHotspotAsync(key, cancellationToken).ConfigureAwait(false);
 
             return ResultMapper.Hotspot(response, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -519,7 +519,7 @@ internal sealed class IssueReadTools
                 .ConfigureAwait(false);
 
             return ResultMapper.IssueSummary(response, groupings, scope, project, effortMode, options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     [McpServerTool(
@@ -566,6 +566,6 @@ internal sealed class IssueReadTools
                 project,
                 !string.IsNullOrEmpty(options.Token),
                 options.BaseUrlText);
-        }).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
     }
 }

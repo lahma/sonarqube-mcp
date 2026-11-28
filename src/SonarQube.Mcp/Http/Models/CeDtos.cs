@@ -38,8 +38,9 @@ internal sealed record CeComponentResponseDto
 /// <remarks>
 /// <para>
 /// The scope a task belongs to is a property of the task, not a request parameter: the endpoint
-/// takes no <c>branch</c> or <c>pullRequest</c>, and each task reports its own. A task with neither
-/// analysed the main branch.
+/// takes no <c>branch</c> or <c>pullRequest</c>, and each task reports its own. A main-branch task
+/// names the main branch like any other branch task (C19, verified 2026-11-28: <c>branch: "main"</c>
+/// with <c>branchType: "LONG"</c>); the endpoint's published example names neither.
 /// </para>
 /// <para>
 /// Note <see cref="ExecutedAt"/> and <see cref="FinishedAt"/>. SonarQube Cloud sends
@@ -70,7 +71,7 @@ internal sealed record CeTaskDto
     [JsonPropertyName("status")]
     public string? Status { get; init; }
 
-    /// <summary>The branch this task analysed, absent when it analysed a pull request or the main branch.</summary>
+    /// <summary>The branch this task analysed — the main branch included (C19) — absent for a pull request.</summary>
     [JsonPropertyName("branch")]
     public string? Branch { get; init; }
 

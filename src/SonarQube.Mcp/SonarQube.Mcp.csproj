@@ -88,6 +88,8 @@
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" />
+    <!-- D36: waitForAnalysis as an MCP task the client polls itself. -->
+    <PackageReference Include="ModelContextProtocol.Extensions.Tasks" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <PackageReference Include="Microsoft.Extensions.Logging.Console" />
   </ItemGroup>

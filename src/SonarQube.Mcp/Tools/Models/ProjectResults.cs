@@ -243,8 +243,9 @@ internal sealed record QualityGateResult
 /// One Compute Engine task: a report that has been uploaded and is queued, running, or done.
 /// </summary>
 /// <remarks>
-/// The scope belongs to the task rather than to the request. A task with neither
-/// <see cref="Branch"/> nor <see cref="PullRequest"/> analysed the main branch.
+/// The scope belongs to the task rather than to the request. A main-branch task names the main
+/// branch in <see cref="Branch"/>, as SonarQube Cloud sends it; one with neither field analysed the
+/// main branch too.
 /// </remarks>
 internal sealed record AnalysisTask
 {
@@ -319,5 +320,60 @@ internal sealed record AnalysisStatusResult
     public string? Note { get; init; }
 
     /// <summary>The project's page, for a human.</summary>
+    public string? Url { get; init; }
+}
+
+/// <summary>
+/// The result of <c>waitForAnalysis</c>: whether the analysis of one commit on one scope has finished,
+/// and what it found.
+/// </summary>
+internal sealed record AnalysisWaitResult
+{
+    /// <summary>Whether the wait is over: the analysis finished, or failed.</summary>
+    public bool Done { get; init; }
+
+    /// <summary>
+    /// <c>ANALYSED</c> or <c>FAILED</c> when done; <c>ANALYSING</c> (a task for the scope is queued or
+    /// running) or <c>NOT_ANALYSED</c> (the scope's analysed commit is another one) when not.
+    /// </summary>
+    public string? Outcome { get; init; }
+
+    /// <summary>The commit waited for, in lower case.</summary>
+    public string? Commit { get; init; }
+
+    /// <summary>The project waited on.</summary>
+    public string? ProjectKey { get; init; }
+
+    /// <summary>The branch waited on, when the call named one.</summary>
+    public string? Branch { get; init; }
+
+    /// <summary>The pull request waited on, when the call named one.</summary>
+    public string? PullRequest { get; init; }
+
+    /// <summary>How long this call waited, in seconds.</summary>
+    public int WaitedSeconds { get; init; }
+
+    /// <summary>
+    /// The commit the scope's last processed analysis ran on, at the last look. Absent when the scope
+    /// has no processed analysis yet.
+    /// </summary>
+    public string? CommitSha { get; init; }
+
+    /// <summary>The scope's analyses still queued or running at the last look.</summary>
+    public int PendingTasks { get; init; }
+
+    /// <summary>
+    /// The scope's last finished analysis task, with its status, <c>analysisId</c> and error — when
+    /// SonarQube still reports it, which it does only until another scope's analysis finishes.
+    /// </summary>
+    public AnalysisTask? LastTask { get; init; }
+
+    /// <summary>The scope's quality gate, read once the analysis has finished successfully.</summary>
+    public QualityGateResult? QualityGate { get; init; }
+
+    /// <summary>What the state means for the caller's next move.</summary>
+    public string? Note { get; init; }
+
+    /// <summary>The scope's page, for a human.</summary>
     public string? Url { get; init; }
 }

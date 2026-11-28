@@ -3,15 +3,17 @@
 <!-- mcp-name: io.github.lahma/sonarqube-mcp -->
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server for **SonarQube Cloud**, covering
-the surface a coding agent actually uses in twenty-three tools: quality gates, analysis status,
+the surface a coding agent actually uses in twenty-four tools: quality gates, analysis status and the wait for it,
 issue triage and aggregation, security hotspots, measures, per-line coverage and rule explanations,
 plus five gated write tools for transitioning, assigning, commenting on and reviewing findings. It is written in C# on .NET 10 and
 ships as a Native AOT binary per platform — one self-contained executable, nothing to install,
 starting in roughly ten milliseconds. The point of the project is a supply chain one person can
-actually audit: the whole runtime dependency tree is three packages, all from Microsoft or the
+actually audit: the whole runtime dependency tree is four packages, all from Microsoft or the
 official MCP organisation —
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
-2.4.0), `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Logging.Console`. Set
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its tasks
+extension [`ModelContextProtocol.Extensions.Tasks`](https://www.nuget.org/packages/ModelContextProtocol.Extensions.Tasks)
+(both pinned exactly to 2.4.0), `Microsoft.Extensions.DependencyInjection` and
+`Microsoft.Extensions.Logging.Console`. Set
 `SONARQUBE_MCP_READ_ONLY=1` and the five write tools are not registered at all. MIT licensed.
 
 SonarQube Server — the self-hosted and Data Center editions — is explicitly out of scope.
@@ -25,7 +27,8 @@ SonarQube Server — the self-hosted and Data Center editions — is explicitly 
 | `listBranches` | Lists the analysed branches with each one's last analysis date, issue counts and gate status, and which is the main branch. | read-only, idempotent |
 | `listPullRequests` | Lists the analysed pull requests with their gate status, new-code issue counts and `commitSha`, the commit the analysis ran on — compare it with the checkout's `HEAD`. Each entry's `key` is what the other tools take as `pullRequest`. | read-only, idempotent |
 | `getQualityGateStatus` | Reads the gate verdict for a project, branch or pull request. `failingConditions` is the pre-filtered list of what is actually wrong, with thresholds and measured values. | read-only, idempotent |
-| `getAnalysisStatus` | What SonarQube is doing with the project right now: analyses queued or running, and the last one that finished, each with the branch or pull request it was for, the `analysisId` it produced and any error. Call it after a CI build — a green scanner step only means the report was uploaded. | read-only, idempotent |
+| `getAnalysisStatus` | What SonarQube is doing with the project right now: analyses queued or running, and the last one that finished, each with the branch or pull request it was for, the `analysisId` it produced and any error. Never waits. | read-only, idempotent |
+| `waitForAnalysis` | Waits until the analysis of a pushed commit on a branch or pull request has finished, then reports how it ended and, on success, the quality gate — a green scanner step in CI only means the report was uploaded. A client that runs MCP tasks gets a task and keeps working for up to 30 minutes; any other call stops waiting after 25 seconds and returns what it saw, to be called again. | read-only, idempotent |
 | `searchIssues` | Searches issues, newest first, each with its **file path**, line, message, rule and clean-code impacts. Defaults to the outstanding work (`OPEN`, `CONFIRMED`). Filters include the SCM `authors` who wrote the code and SonarQube's own `fixableByAgent` classification. The main triage tool. | read-only, idempotent |
 | `summarizeIssues` | Counts issues grouped by rule, file, directory, severity, quality, status, tag, language, assignee, author or security standard (OWASP Top 10 2021, CWE, SonarSource category) in one call, instead of paging toward the API's 10,000-result ceiling. Files come back as paths, not UUIDs. | read-only, idempotent |
 | `getIssue` | One issue in full: comments, the secondary locations that explain a data-flow finding, and `availableTransitions` — what `transitionIssue` will accept for it. Pass the `projectKey` and the same scope the search used. | read-only, idempotent |
@@ -62,8 +65,8 @@ instead of showing it; the four that can pass that at their ceiling — `searchI
 Two conventions are worth knowing before the first call, because both fail *silently*. **An issue
 key belongs to one analysis scope**: pass `getIssue` the same `projectKey` and `branch`/`pullRequest`
 the search that produced the key used, or SonarQube reports the issue as missing rather than as out
-of scope. And **numbers are only as fresh as the last analysis** — after a push, `getAnalysisStatus`
-before trusting a gate, an issue list or a measure.
+of scope. And **numbers are only as fresh as the last analysis** — after a push, `waitForAnalysis`
+with the pushed commit before trusting a gate, an issue list or a measure.
 
 ## Install
 
@@ -297,7 +300,7 @@ the authority when this table and the binary disagree.
 | `SONARQUBE_ORG` | — | Organization key — the last segment of `sonarcloud.io/organizations/{key}`. Required by `listProjects` and `getRule` only. |
 | `SONARQUBE_URL` | `https://sonarcloud.io` | Base URL. Only `sonarcloud.io` and `sonarqube.us` over `https` are accepted; anything else is ignored with a warning on stderr. |
 | `SONARQUBE_MCP_DEFAULT_PROJECT` | — | Default for the `projectKey` tool argument. The `id` in a project URL, not the repository name. |
-| `SONARQUBE_MCP_READ_ONLY` | `0` | `1` registers only the eighteen read tools; the five write tools are absent from `tools/list`. Accepts `1/true/yes/on` and `0/false/no/off`. |
+| `SONARQUBE_MCP_READ_ONLY` | `0` | `1` registers only the nineteen read tools; the five write tools are absent from `tools/list`. Accepts `1/true/yes/on` and `0/false/no/off`. |
 | `SONARQUBE_MCP_SKILLS` | `on` | `off` stops serving the [shipped skill](#agent-skill) over MCP: neither the skills extension nor the `resources` capability is declared. Accepts the same spellings as `SONARQUBE_MCP_READ_ONLY`; the plugin sets it. |
 | `SONARQUBE_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `SONARQUBE_MCP_MAX_PAGE_SIZE` | `100` | Ceiling on a tool's `pageSize`, 1–500. 500 is the API's own hard limit. |

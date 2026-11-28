@@ -44,7 +44,7 @@ to audit — treat that as a hard constraint, not a preference.
 6. LF line endings everywhere (`.gitattributes` enforces it). `TreatWarningsAsErrors` is on —
    the compiler and analyzers are the lint step.
 
-## Design decisions (D1–D35)
+## Design decisions (D1–D36)
 
 | # | Decision |
 |---|---|
@@ -85,6 +85,7 @@ to audit — treat that as a hard constraint, not a preference.
 | D33 | **A call's argument names must be the advertised ones, exactly, or the tool does not run.** The SDK binds arguments by exact name and ignores the rest, so a mis-cased required argument ended as its bare "An error occurred invoking 'getRule'." and a mis-cased optional one (`ProjectKey`, `PullRequest`) was dropped without a word, answering about the default project or the main branch — verified over stdio on ModelContextProtocol 2.2.0 and 2.4.0 alike. `ToolArgumentNames`, a call-tool filter registered in `McpServerSetup.AddServer`, checks every `tools/call` against the input schema `tools/list` published and answers a tool error (`isError`, so the model can retry) naming each unknown name with the one it most likely meant (the same name in another case, then the nearest within two edits, then the one name it is a prefix of), each required argument not passed, and the accepted names. A case-only mismatch is **refused, not bound**: the boundary keeps one spelling, and the refusal names it. |
 | D34 | **The shipped skill is also served over MCP, by hand, and the plugin turns that off.** The server declares the `io.modelcontextprotocol/skills` extension (SEP-2640) and the `resources` capability, answers `skills/list` and `skills/get` with raw request handlers, and serves `skill://sonarqube-code-quality/SKILL.md` through the core SDK's `resources/list` and `resources/read` handlers (`ServedSkill`); an unknown skill or file is -32602. The file is `.claude/skills/sonarqube-code-quality/SKILL.md` itself, embedded from where it lives, so the repository still holds one copy and the binary serves the playbook written for its own tools. That reaches the users who install the server and nothing else — `dnx`, `claude mcp add`, an `.mcp.json`, VS Code: Claude Code loads MCP skills from v2.1.331, only over protocol 2026-07-28, and lists this one as `<server>:sonarqube-code-quality`; VS Code has them on by default since 1.147. `SONARQUBE_MCP_SKILLS=off` (or any false spelling `SONARQUBE_MCP_READ_ONLY` accepts; on by default, and an unrecognised value keeps it on, D12) registers none of it, so neither the extension nor `resources` is declared. The **Claude Code plugin sets it**, because the plugin installs the same file as a plugin skill and the client would otherwise list it twice — and keeps its own `skills` path, because MCP skills are not loaded by `claude -p`, the Agent SDK, Bedrock, Vertex or an API-key login, nor on a Team or Enterprise plan until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"`, under the prefix like the rest of its `env` block; D31 says why a fixed value needs none of that protection and takes the prefix anyway. **Not through the SDK's Skills package**, which served it first: the package registers its files through the SDK's function-based resource binding, and that path alone costs the Native AOT binary 2.3 MB, linked for every user whether or not the skill is served, where the hand-written server costs a few tens of KB (*Package budget changes*, 2026-11-28). Hand-written means owning the answers, so the package stays in the tests and keeps them honest: `ServedSkillOracleTests` holds every 2026-07-28 answer to the one the package gave, recorded before the switch — the single difference is `resources: {}` instead of `{"listChanged": true}`, because the list is one file that never changes — and its client, `SkillVerifier` and frontmatter reader check the rest. The frontmatter reader handles exactly the forms the shipped file uses and refuses anything else, so an edit that needs real YAML fails every test that starts the server instead of serving something a host reads differently. The raw request handlers are experimental (`MCPEXP002`); the warning is suppressed around their one use, so any other experimental API still fails the build. `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
 | D35 | **Results and schemas are sized for the model that reads them.** Measured on 2026-11-28 against `quartznet_quartznet` and `apache_creadur-rat`, and every number below is the larger of a result's text block and its `structuredContent` serialised as a client shows it. *Escaping*: the tool serializer options set `JavaScriptEncoder.UnsafeRelaxedJsonEscaping`. That is safe because the text block is JSON inside a JSON-RPC string that never reaches HTML or a script: the relaxed encoder still escapes `"`, `\` and control characters, and the protocol layer escapes the whole string again for the wire. It shortens the text block — `\u0026` in every URL, `\u2014` for a dash — by 1–3% on most results and 8.7% on `getHotspot`, which is what Codex, Cursor, Gemini CLI, VS Code and other clients hand their model. It gains nothing in Claude Code, which hands its model the decoded `structuredContent`. *Budget*: Claude Code writes a text result over 50,000 characters to a file and gives the model the path, and single-line JSON is unreadable there. So every read tool answers under 50,000, with margin, at its default arguments, and at its default ceiling (100 rows, 15 metrics, the 2,000-line window) either stays under it or declares `_meta["anthropic/maxResultSizeChars"]` (an `[McpMeta]` on the method) set to a bound `ResultBudget` computes: rows × one and a half times the largest live row, plus an envelope — never 500,000 by reflex. `searchIssues` declares 126,000 (100 issues measured 71,581), `listComponentMeasures` 96,000 (100 × 15 measured 54,607), `listPullRequests` 128,500 (it has no paging, so its size is the project's activity: 150 rows, about twice the 78 quartznet keeps, whose largest was 561) and `getFileCoverage` 165,000 (the largest a 2,000-line window can be; 1,111 real lines measured 7,288). *Shrink first*: rows lost what they restated. An issue drops `component` (the project key, a colon and its `file`, which every `component` argument takes as it is), a search row drops `project`, and both drop the legacy `severity` and `type` (D22). A `listComponents` or `listComponentMeasures` row drops `name` (its path's last segment) and `url`: an agent opens a file on disk, and `getComponentMeasures` and `getFileCoverage` still link one. A `listComponentMeasures` row maps metric keys to `values` and `newCodeValues` instead of a list of `{metric, value, bestValue}`, which cut a 100 × 15 page by another 45% once `name` and `url` were gone, with D25 intact. `getFileCoverage`'s `lines` keeps a line only for a hit or branch count, and never repeats `newLines` or `duplicatedLines`: a brand-new 2,000-line file read whole was 50,197 with the flags and is 41,526 without. *Descriptions*: a parameter several tools share takes one `ParameterDescriptions` constant that says only what that parameter needs, and the rule they share — what a project key is, that `branch` and `pullRequest` exclude each other — is `ServerInstructions`' alone. Input-schema descriptions went from 15,529 characters to 10,129 and `tools/list` from 60,582 to 54,816; the instructions stay at 2,303 of the 4,096 Claude Code reads. |
+| D36 | **`waitForAnalysis` may wait, which `getAnalysisStatus` never does (D30), because the tasks extension removes D30's objection.** D30 refused to wait because a blocking call holds the client's request open for minutes, with no progress and no meaningful way to cancel. Through `ModelContextProtocol.Extensions.Tasks` (`io.modelcontextprotocol/tasks`, protocol 2026-07-28), a client that declares the extension gets the call back as a task at once, polls `tasks/get` itself — every 2 s (`ToolTasks.PollIntervalMs`, Claude Code's own default; a poll is answered from memory) — and ends it with `tasks/cancel`, which reaches the tool as its cancellation token; Claude Code keeps working meanwhile and takes the result up when it arrives. A task waits at most 30 minutes, the CI run before the scanner uploads plus the Compute Engine's 3–9 s, and is kept for an hour. Every other call stops waiting after 25 seconds — inside the 60 s request timeout MCP clients commonly apply — and answers inline with `done: false`, what it last saw, and the hint to call again; the bound is on the waiting, and a read SonarQube is slow to answer is bounded by `SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS` as everywhere else. **The tool is listed for every client**: Claude Code can keep a stdio server on the `initialize` handshake, which has no tasks, for up to 7 days, and a tool that appeared only with the extension would vanish without explanation; `tools/list` stays the same for every client, and the bounded wait still covers an analysis whose report is already in. `ToolTasks.SelectExecutionMode` makes `waitForAnalysis` the only task-capable tool — the SDK's default is every tool, and a one-round-trip tool as a task only costs the client a poll — and keeps a call D33 refuses synchronous too, so the refusal is the call's answer rather than a task's first poll. The tool learns it runs as a task from its request context: the extension runs a task on a context of its own, so a context other than the one the selector saw the call arrive on is a task, and every way that can be wrong only shortens the wait. The extension (2.4.0) records nothing when an `McpProtocolException` escapes a task's call, and the task stays `working` until its time-to-live — verified, the stub throwing one leaves it so for as long as the test waits — so **a tool throws `McpException`, through `ToolErrors`, and never `McpProtocolException`** — the only one in `src/` is `ServedSkill`'s, for `skills/get` and `resources/read`, which are never tasks. `ToolTasks.EndFailedTasks`, a call-tool filter, is the safety net behind that rule: inside a task it answers any exception but a cancellation with a tool error, and synchronously it changes nothing. A wrongly typed argument does not need it: the SDK's binding fails with an exception the extension records, and `WaitForAnalysisTests` pins that. No task carries a `statusMessage`, because `IMcpTaskStore` has no transition that sets one. The analysis is done when the scope's `commit.sha` starts with `commit` (a SHA or a prefix of at least 7 hex characters, refused before any request otherwise), no Compute Engine task for the scope is queued or running, and the scope's last finished task, while `ce/component` still shows it, did not fail; a failed or cancelled task ends the wait as `FAILED` only when it was seen queued during the wait or finished after it began, because an older failure can be an earlier push's. Polls run 10 s apart, then a quarter longer each time up to 15 s, on the injected `TimeProvider` and through the shared client, and a poll SonarQube does not answer in time is one missed poll (C20). Once the analysis succeeded the gate is read the way `getQualityGateStatus` reads it. |
 
 Five tools that could plausibly exist do not, and the reasons are part of the design rather than an
 oversight. They are **v1.1 candidates**, not rejections:
@@ -106,7 +107,7 @@ oversight. They are **v1.1 candidates**, not rejections:
   and for free.
 
 Other locked choices worth restating. Tool names are **camelCase verbNoun**
-(`getQualityGateStatus`) via `[McpServerTool(Name = …)]`, with a sentence-case `Title`. All twenty-three
+(`getQualityGateStatus`) via `[McpServerTool(Name = …)]`, with a sentence-case `Title`. All twenty-four
 are `OpenWorld = true` and `UseStructuredContent = true`. `Destructive` defaults to **true** in the
 SDK, so a non-destructive write must set it explicitly `false`, and a read tool must not set it at
 all (`ReadOnly` already says it changes nothing, and `ToolInventoryTests` asserts the hint's
@@ -126,7 +127,7 @@ of these four flags against what an MCP client actually receives, `Build.cs`'s `
 asserts the names again over a real `tools/list` in `SmokeTest`, and `AgentSkillTests` asserts that
 the shipped skill names them too.
 
-`Destructive` is blank on the eighteen read tools deliberately: `ReadOnly` already says they change
+`Destructive` is blank on the nineteen read tools deliberately: `ReadOnly` already says they change
 nothing, so the SDK omits the hint and the test asserts its *absence*. On a write tool it is never
 blank — the SDK's default is `true`, so a non-destructive write that stays silent tells clients to
 prompt before every comment.
@@ -139,6 +140,7 @@ prompt before every comment.
 | `listPullRequests` | ProjectReadTools | true | — | true | true |
 | `getQualityGateStatus` | ProjectReadTools | true | — | true | true |
 | `getAnalysisStatus` | ProjectReadTools | true | — | true | true |
+| `waitForAnalysis` | ProjectReadTools | true | — | true | true |
 | `searchIssues` | IssueReadTools | true | — | true | true |
 | `summarizeIssues` | IssueReadTools | true | — | true | true |
 | `getIssue` | IssueReadTools | true | — | true | true |
@@ -294,6 +296,12 @@ from the fixture manifest.
   endpoints are dropped 180 days after `hotspots/*` starts answering with nothing — not before
   13 December 2026, and probably later (Sonar Community, "Moving Security Hotspots to Security
   Issues", PM replies of 3 April and 6 July 2026) — and the three hotspot tools stay until then.
+- **C19 — a main-branch Compute Engine task names its branch.** `ce/component` sent `branch: "main"`
+  with `branchType: "LONG"` for `quartznet_quartznet`'s main-branch analysis and `branch: "master"`
+  for `apache_creadur-rat`'s (verified 2026-11-28), while the endpoint's published response example
+  carries neither field. `waitForAnalysis` therefore takes the main branch's name from
+  `project_branches/list` and counts a task with that name, or with no scope at all, as the main
+  branch's; `getAnalysisStatus`'s note calls such a task "branch main".
 - **An issue reports its own scope**: `issues/search` puts `branch` or `pullRequest` on each issue of
   a non-main scope. `transitionIssue` re-reads an issue through that scope when `do_transition`'s
   response carries no transitions, because the key alone falls into C13.
@@ -418,6 +426,13 @@ from the fixture manifest.
   this token cannot read it", and the error message says both.
 - **`hotspots/change_status` answers 204 with no body.** Nothing to deserialise;
   `setHotspotStatus` re-reads through `hotspots/show` and reports what SonarQube stored.
+- **C20 — a request timeout arrives as a cancellation.** `HttpClient.Timeout`
+  (`SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS`, default 100) fires as a `TaskCanceledException` — on .NET 10
+  stamped with a cancelled token of the client's own — around a `TimeoutException`, so a funnel that
+  rethrows every cancellation tells the caller it cancelled a call it was still waiting on.
+  `ToolErrors.IsTimeout` is the one rule — a `TimeoutException` inside, and the caller's token not
+  cancelled — that `ToolErrors.ExecuteAsync` turns into the timeout error, and that `waitForAnalysis`
+  survives as one missed poll; a wait in which no read was answered ends in the timeout error.
 - **429 carries no rate-limit headers and SonarQube Cloud publishes no limits.** Back off blind and
   say so — the error quotes `Retry-After` when there is one and otherwise says to wait about a
   minute and cut the request rate.
@@ -530,10 +545,12 @@ Complete, as of the initial implementation. Versions are centrally pinned in
 - `src/SonarQube.Mcp`: `ModelContextProtocol` (pinned **exactly** `[2.4.0]`, because the AOT and
   serializer contract this server depends on — resolver chaining, schema generation, annotation
   defaults — is verified against that one version and a floating range would move it under a
-  release), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
-  **Three, not the template's four**: `System.Security.Cryptography.ProtectedData` is deliberately
-  absent, because a static token read from the environment (D13) means there is no token cache, and
-  no token cache means nothing to encrypt at rest.
+  release), `ModelContextProtocol.Extensions.Tasks` (pinned **exactly** `[2.4.0]` too, because its
+  only dependency is `ModelContextProtocol [2.4.0]` and the two move together; D36),
+  `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
+  `System.Security.Cryptography.ProtectedData`, the template's fourth, is deliberately absent,
+  because a static token read from the environment (D13) means there is no token cache, and no token
+  cache means nothing to encrypt at rest.
 - `tests/`: `NUnit` and `NUnit3TestAdapter`, whose Microsoft.Testing.Platform runner brings the
   platform packages in transitively, and `ModelContextProtocol.Extensions.Skills` (pinned exactly
   `[2.4.0]` with the SDK), whose client and `SkillVerifier` check the skill the server serves by
@@ -646,6 +663,26 @@ main and 96.3 ms hand-written (12 alternating rounds, same machine). `tools/list
 `initialize` grows by the two capabilities, 66 bytes. The restore graphs are 22 packages for the
 server, unchanged, and 31 for the tests, up from 30.
 
+**2026-11-28 — `ModelContextProtocol.Extensions.Tasks` `[2.4.0]`, `src/` only (D36).** The MCP tasks
+extension (`io.modelcontextprotocol/tasks`, SEP-2663) is what lets `waitForAnalysis` answer a
+`tools/call` with a task the client polls instead of holding the request open. The core SDK has only
+the raw hook, an alternate-result `tools/call` handler; everything else would be hand-written here —
+the task store and its state machine, `tasks/get`, `tasks/update` and `tasks/cancel`, the capability
+in `server/discover`, the per-request opt-in gate the SEP requires before a task may be returned,
+and the client side the tests need. That is a protocol implementation, not a helper, and the package
+is the SDK's own. Its only dependency is `ModelContextProtocol [2.4.0]`, the exact pin above, so the
+restored graph gains one id; its net10.0 DLL is 186 KB. Measured on win-x64 before any tool used it, the package plus a bare
+`WithTasks` grew the Native AOT binary from 20,340,224 to 21,004,288 bytes (+0.63 MiB) against
+`5b4ebd6`, and changed `tools/list` by not one byte. Probe builds of `a5615a0` (20,375,552 bytes)
+place the rest: the package referenced with nothing registered is byte-identical; a bare `WithTasks`
+whose selector makes no tool task-capable is 21,036,032 (+660,480); the branch, with `waitForAnalysis`,
+is 21,124,096 (+748,544, +3.67%). An ILC map diff of the bare `WithTasks` puts 59% of its new code at
+the JSON contract of the extension's own protocol types, 131 KB at the generic and async code they
+need, 44 KB at `System.Collections.Immutable` (the in-memory store) and 32 KB at the package's own
+logic. No single SDK path dominates, as the function-based resources did for the Skills package (D34),
+so a hand-written variant would still pay for a task protocol's types and is not worth a
+reimplementation of SEP-2663. The server's restored graph goes from 22 packages to 23.
+
 The trusted-publishing exchange (D17) uses `Fallout.Common.Utilities.Net`, which arrives with
 `Fallout.Common` as a transitive dependency — no new `PackageReference` anywhere, and
 nothing added to `src/` or `tests/`.
@@ -677,7 +714,9 @@ src/SonarQube.Mcp/          One production project (D1); AssemblyName sonarqube-
   Tools/                    ProjectReadTools, IssueReadTools, MeasureReadTools, IssueWriteTools,
                             ToolDefaults, ToolErrors, ResultMapper, ComponentKeys,
                             MeasureFormatting, HtmlToText, ServerInstructions, ServedSkill (D34,
-                            the embedded SKILL.md), ParameterDescriptions and ResultBudget (D35)
+                            the embedded SKILL.md), ParameterDescriptions and ResultBudget (D35),
+                            ToolArgumentNames, AnalysisWait (waitForAnalysis' polling and end
+                            condition) and ToolTasks (which calls may run as MCP tasks, D36)
   Tools/Models/             Result records and SonarToolJsonContext (camelCase)
 tests/SonarQube.Mcp.Tests/  The single test project; internals visible via InternalsVisibleTo
 build/                      The Fallout orchestrator (Build.cs, Build.Publish.cs,
@@ -819,11 +858,11 @@ or by scanning the source tree. Do not delete one to make a change pass:
 spawns it, and drives real exchanges over stdio on **both protocol revisions**. On 2025-06-18 it runs
 an `initialize` / `notifications/initialized` / `tools/list` exchange **twice**, plus one `tools/call`
 with a mis-cased argument, which must come back as D33's refusal naming the right spelling. The first
-leg runs with a clean environment and asserts `serverInfo.name` and all twenty-three tool names; the
-second sets `SONARQUBE_MCP_READ_ONLY=1` and asserts exactly the eighteen read names with none of the
+leg runs with a clean environment and asserts `serverInfo.name` and all twenty-four tool names; the
+second sets `SONARQUBE_MCP_READ_ONLY=1` and asserts exactly the nineteen read names with none of the
 five writes. The third leg is 2026-07-28, which has no `initialize`: every request carries the
-revision's `_meta` keys, `server/discover` must name the server and declare the skills extension and
-`resources`, `tools/list` must list all twenty-three names, the same `tools/call` must get the same
+revision's `_meta` keys, `server/discover` must name the server and declare the skills and tasks
+extensions and `resources`, `tools/list` must list all twenty-four names, the same `tools/call` must get the same
 refusal, and `skills/list` must return exactly `sonarqube-code-quality`, with a manifest whose digest
 and size are the repository file's (D34). The size of `tools/list` on each revision goes to the log
 and the build summary. Every leg runs with no token configured, which also proves the exchanges

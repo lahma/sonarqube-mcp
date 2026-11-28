@@ -6,7 +6,7 @@ description: >-
   missing gate on a pull request, a CI Sonar step whose result has not appeared yet, "what does
   Sonar say about this file", where a project's technical debt is concentrated, writing tests for
   uncovered lines, reviewing hotspots, or dismissing a false positive — and the sonarqube-mcp tools
-  (`getAnalysisStatus`, `getQualityGateStatus`, `summarizeIssues`, `searchIssues`, `getRule`,
+  (`waitForAnalysis`, `getQualityGateStatus`, `summarizeIssues`, `searchIssues`, `getRule`,
   `getFileCoverage`, `searchHotspots`, `transitionIssue` and the rest) are attached. Covers the
   order the calls go in: whether the analysis has finished before reading anything from it, the gate
   before the issue list, every call scoped to the same branch or pull request, one rule explanation
@@ -29,15 +29,19 @@ GitHub Actions or any other CI only means the report was **uploaded**; SonarQube
 afterwards. Read the gate before that finishes and it answers from the previous analysis, or from
 none at all, without saying which.
 
-1. `getAnalysisStatus` — first, whenever a build just ran. `analysisInProgress` says something is
-   still queued or running; `latest` says which branch or pull request the newest finished analysis
-   was for. Wait and call it again rather than trusting a gate that is about to change. A `FAILED`
-   status is the other reason a pull request appears to have no findings, and it is the only place
-   the scanner's error message is visible.
+1. `waitForAnalysis` — first, after every push, with `commit` set to the pushed `git rev-parse HEAD`
+   and the `pullRequest` (or `branch`) the CI analyses. `done` with `outcome` `ANALYSED` means every
+   later read describes that commit, and its `qualityGate` is already step 3. `FAILED` carries the
+   scanner's error, the only place it is visible — a failed analysis is the other reason a pull
+   request appears to have no findings. `done: false` is not an error: call it again. A client that
+   runs MCP tasks waits up to 30 minutes in one call and keeps working meanwhile; any other stops
+   waiting after 25 seconds. A `NOT_ANALYSED` that persists means the CI never uploaded, or the
+   scope is wrong. `getAnalysisStatus` is the look without the wait — the project's whole queue —
+   for when there is no commit to wait for.
 2. `listPullRequests` — where the `pullRequest` value comes from. It is the SCM number as a string,
    not the branch name. Its `commitSha` is the commit that analysis ran on: when it is not the
    checkout's `git rev-parse HEAD`, everything read for that pull request describes an earlier push.
-3. `getQualityGateStatus` with that `pullRequest`.
+3. `getQualityGateStatus` with that `pullRequest`, unless `waitForAnalysis` already returned the gate.
 4. `summarizeIssues` with the same `pullRequest` — what the change introduced, grouped, in one call.
    On a pull request the list is usually short enough to read directly with `searchIssues`; on a
    whole project this is the call that replaces paging through thousands.
@@ -137,8 +141,9 @@ either over a transition whenever the right answer is "someone should look at th
 - **An issue key carries its scope with it.** Whatever `projectKey` and `branch`/`pullRequest` the
   search that produced a key was given, the read of that key needs them too. Getting this wrong does
   not raise an error; it reports the issue as missing.
-- **Numbers are as fresh as the last analysis.** After a push, `getAnalysisStatus` before anything
-  else — a gate, an issue count or a coverage figure read mid-analysis is the previous commit's.
+- **Numbers are as fresh as the last analysis.** After a push, `waitForAnalysis` with the pushed SHA
+  before anything else — a gate, an issue count or a coverage figure read mid-analysis is the
+  previous commit's.
 - **Never page past what you need.** Narrow instead: a component, a rule, a severity, a date. Fetch
   a second page because the first one ran out, not to be thorough.
 - **An absent measure means not computed, not zero.** `missingMetrics` lists them. Reporting "0%
@@ -183,7 +188,7 @@ The checkout is free and instant; every tool here is a network round trip.
 - **An empty `getIssueChangelog`.** With no token configured this means the history could not be
   read, not that nothing happened — SonarQube answers an anonymous changelog request with an empty
   list rather than refusing it. The `note` says which case it is.
-- **A gate that says `NONE`, or a pull request with no issues at all.** Check `getAnalysisStatus`
+- **A gate that says `NONE`, or a pull request with no issues at all.** Check `waitForAnalysis`
   before concluding the change is clean: an analysis still running, or one that failed, looks
   exactly like this.
 - **A rule with no description sections.** The server has no token — SonarQube sends rule

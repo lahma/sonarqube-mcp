@@ -44,6 +44,7 @@ namespace SonarQube.Mcp.Tools.Models;
 [JsonSerializable(typeof(QualityGateResult))]
 [JsonSerializable(typeof(AnalysisTask))]
 [JsonSerializable(typeof(AnalysisStatusResult))]
+[JsonSerializable(typeof(AnalysisWaitResult))]
 
 // Issue, rule and hotspot results.
 [JsonSerializable(typeof(Impact))]

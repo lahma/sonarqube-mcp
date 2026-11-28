@@ -70,8 +70,9 @@ internal static class SonarFixtures
 }
 
 /// <summary>
-/// A <see cref="TimeProvider"/> whose clock only moves when a test moves it and whose timers fire
-/// immediately, recording the delay that was asked for.
+/// A <see cref="TimeProvider"/> whose clock only moves when a test moves it - or, when asked, by
+/// each delay a timer is created for - and whose timers fire immediately, recording the delay that
+/// was asked for.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -82,11 +83,17 @@ internal static class SonarFixtures
 /// it — which is itself observable as an empty <see cref="Delays"/> list.
 /// </para>
 /// <para>
+/// With <c>advanceOnDelay</c> the clock also moves forward by every delay asked for, so a loop that
+/// waits until a deadline on this clock reaches it: <c>waitForAnalysis</c>'s thirty minutes pass in
+/// as many thread-pool turns as it has polls.
+/// </para>
+/// <para>
 /// No package provides this (AGENTS.md: no mocking libraries), and the delays are the point of the
 /// retry tests, so it is ~40 lines of hand-rolled clock.
 /// </para>
 /// </remarks>
-internal sealed class ManualTimeProvider : TimeProvider
+/// <param name="advanceOnDelay">Whether creating a timer moves the clock by its due time.</param>
+internal sealed class ManualTimeProvider(bool advanceOnDelay = false) : TimeProvider
 {
     private readonly Lock _gate = new();
     private readonly List<TimeSpan> _delays = [];
@@ -130,6 +137,11 @@ internal sealed class ManualTimeProvider : TimeProvider
         lock (_gate)
         {
             _delays.Add(dueTime);
+
+            if (advanceOnDelay)
+            {
+                _utcNow += dueTime;
+            }
         }
 
         var timer = new ImmediateTimer(callback, state);
