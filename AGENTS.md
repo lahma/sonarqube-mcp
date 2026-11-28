@@ -687,10 +687,11 @@ set in the test csproj as well (D7), a type missing from a `JsonSerializerContex
 `dotnet test` rather than only after an AOT publish.
 
 Almost every fixture comes from `quartznet_quartznet`. **Six do not**, and the reason is worth
-knowing before anyone tidies them: that project publishes no coverage report, so no request against
-it can produce a `lineHits`, a `conditions` or a coverage-ranked component tree, and it has no
-failing pull request left, no new-code period on its main branch and no Java code for a rule that
-documents its fix per framework. The three coverage-bearing shapes, the red quality gate and a
+knowing before anyone tidies them: when they were captured that project published no coverage report
+(it does now: `coverage` 89.2 % on 2026-11-28), so no request against it could produce a
+`lineHits`, a `conditions` or a coverage-ranked component tree, and it has no failing pull request
+left, no new-code period on its main branch and no Java code for a rule that documents its fix per
+framework. The three coverage-bearing shapes, the red quality gate and a
 branch's new-code period were captured anonymously from the public `apache_creadur-rat` instead, and
 the rule-context issue from `jspwiki-builder`. They are response
 bodies, so the foreign project key inside them is data and nothing in the code notices.
