@@ -133,6 +133,14 @@ internal sealed record SonarQubeMcpOptions
     /// </summary>
     internal bool ReadOnly { get; init; }
 
+    /// <summary>
+    /// <c>SONARQUBE_MCP_SKILLS</c> — whether the shipped skill is served over MCP, through the Skills
+    /// extension (D34). On unless turned off. The Claude Code plugin turns it off with a fixed value,
+    /// because the plugin installs the same file as a plugin skill and a client would otherwise list
+    /// it twice.
+    /// </summary>
+    internal bool ServeSkills { get; init; } = true;
+
     /// <summary><c>SONARQUBE_MCP_LOG_LEVEL</c> — minimum level for the stderr logger.</summary>
     internal LogLevel LogLevel { get; init; } = DefaultLogLevel;
 
@@ -190,6 +198,10 @@ internal sealed record SonarQubeMcpOptions
             RejectedBaseUrl = baseUrl is null ? rawBaseUrl : null,
             DefaultProject = ReadConfigured(read, "SONARQUBE_MCP_DEFAULT_PROJECT"),
             ReadOnly = ReadBoolean(Layered(read), "SONARQUBE_MCP_READ_ONLY", defaultValue: false),
+
+            // Layered like the read-only flag, so the value the plugin fixes (D34) wins over the
+            // environment it is launched in.
+            ServeSkills = ReadBoolean(Layered(read), "SONARQUBE_MCP_SKILLS", defaultValue: true),
             LogLevel = ReadLogLevel(read, "SONARQUBE_MCP_LOG_LEVEL", DefaultLogLevel),
             MaxPageSize = maxPageSize,
 

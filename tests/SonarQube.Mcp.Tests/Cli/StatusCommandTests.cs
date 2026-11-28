@@ -270,8 +270,29 @@ public class StatusCommandTests
         Assert.That(output, Contains.Substring("Organization:      (not set)").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring("Default project:   (not set)").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring("Read-only mode:    on - the five write tools are not registered").Using(StringComparison.Ordinal));
+        Assert.That(output, Contains.Substring("Skill over MCP:    on - serves skill://sonarqube-code-quality/SKILL.md").Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring(ServerVersion.Name).Using(StringComparison.Ordinal));
         Assert.That(output, Contains.Substring(ServerVersion.Value).Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// D34: the plugin turns the served skill off, and <c>status</c> is where that becomes visible.
+    /// </summary>
+    [Test]
+    public async Task ASkillTurnedOffIsReportedAsOff()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = TestClient.CreateAnonymous(handler);
+        var writer = new StringWriter();
+
+        var options = SonarQubeMcpOptions.FromEnvironment(static name =>
+            name == "SONARQUBE_MCP_SKILLS" ? "off" : null);
+
+        _ = await StatusCommand.RunAsync(options, writer, client, TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(
+            writer.ToString(),
+            Contains.Substring("Skill over MCP:    off - SONARQUBE_MCP_SKILLS turns it off").Using(StringComparison.Ordinal));
     }
 
     /// <summary>

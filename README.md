@@ -8,11 +8,13 @@ issue triage and aggregation, security hotspots, measures, per-line coverage and
 plus five gated write tools for transitioning, assigning, commenting on and reviewing findings. It is written in C# on .NET 10 and
 ships as a Native AOT binary per platform — one self-contained executable, nothing to install,
 starting in roughly ten milliseconds. The point of the project is a supply chain one person can
-actually audit: the whole runtime dependency tree is three packages, all from Microsoft or the
+actually audit: the whole runtime dependency tree is four packages, all from Microsoft or the
 official MCP organisation —
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
-2.4.0), `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Logging.Console`. Set
-`SONARQUBE_MCP_READ_ONLY=1` and the five write tools are not registered at all. MIT licensed.
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its
+[`ModelContextProtocol.Extensions.Skills`](https://www.nuget.org/packages/ModelContextProtocol.Extensions.Skills)
+(both pinned exactly to 2.4.0), `Microsoft.Extensions.DependencyInjection` and
+`Microsoft.Extensions.Logging.Console`. Set `SONARQUBE_MCP_READ_ONLY=1` and the five write tools are
+not registered at all. MIT licensed.
 
 SonarQube Server — the self-hosted and Data Center editions — is explicitly out of scope.
 
@@ -200,7 +202,8 @@ absolute path to the executable.
 
 The shortest path is the plugin — it wires the server *and* the workflow skill in one step, and
 prompts for the credentials. See [Agent skill](#agent-skill). To register only the server, either
-run:
+run the command below or commit an `.mcp.json`; Claude Code 2.1.331 or later then loads the skill
+from the server itself, as `sonarqube:sonarqube-code-quality`:
 
 ```bash
 claude mcp add sonarqube \
@@ -210,8 +213,8 @@ claude mcp add sonarqube \
   -- /usr/local/bin/sonarqube-mcp
 ```
 
-or commit an `.mcp.json` in the repository so everyone working in that checkout gets the same
-server, with the project key already pinned:
+An `.mcp.json` committed in the repository gives everyone working in that checkout the same server,
+with the project key already pinned:
 
 ```json
 {
@@ -288,6 +291,7 @@ the authority when this table and the binary disagree.
 | `SONARQUBE_URL` | `https://sonarcloud.io` | Base URL. Only `sonarcloud.io` and `sonarqube.us` over `https` are accepted; anything else is ignored with a warning on stderr. |
 | `SONARQUBE_MCP_DEFAULT_PROJECT` | — | Default for the `projectKey` tool argument. The `id` in a project URL, not the repository name. |
 | `SONARQUBE_MCP_READ_ONLY` | `0` | `1` registers only the eighteen read tools; the five write tools are absent from `tools/list`. Accepts `1/true/yes/on` and `0/false/no/off`. |
+| `SONARQUBE_MCP_SKILLS` | `on` | `off` stops serving the [shipped skill](#agent-skill) over MCP: neither the skills extension nor the `resources` capability is declared. Accepts the same spellings as `SONARQUBE_MCP_READ_ONLY`; the plugin sets it. |
 | `SONARQUBE_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `SONARQUBE_MCP_MAX_PAGE_SIZE` | `100` | Ceiling on a tool's `pageSize`, 1–500. 500 is the API's own hard limit. |
 | `SONARQUBE_MCP_DEFAULT_PAGE_SIZE` | `50` | The `pageSize` a tool uses when the call omits it. Clamped to the ceiling above. |
@@ -299,7 +303,8 @@ Installed as a Claude Code plugin, the five variables above that the plugin prom
 as unset, so leaving a prompt empty falls through to whatever your own environment already says
 rather than blanking it — which is what an earlier version did, with the failure surfacing as
 `404 Project doesn't exist` on a project key that was correct. You never set these by hand;
-`sonarqube-mcp status` reports which variable the token actually came from.
+`sonarqube-mcp status` reports which variable the token actually came from. The plugin also sets
+`CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS=off` without asking, because it installs the skill itself.
 
 Requests go through the proxy that `HTTPS_PROXY` names, with `NO_PROXY` exempting hosts, as for any
 .NET HTTP client; the server sets no proxy of its own.
@@ -385,10 +390,11 @@ sonarqube-mcp 1.3.0
 
 Configuration
   Base URL:          https://sonarcloud.io
-  SONARQUBE_TOKEN:   set
+  Token:             set, from SONARQUBE_TOKEN
   Organization:      my-org
   Default project:   my-org_my-repo
   Read-only mode:    off
+  Skill over MCP:    on - serves skill://sonarqube-code-quality/SKILL.md
 ...
 ```
 
@@ -412,6 +418,36 @@ skill holds. Only its one-paragraph description is always in context; the body l
 work actually starts.
 
 There is exactly one copy of the file, and everything below installs that copy.
+
+### From the server, over MCP
+
+The server serves the skill itself, through the MCP
+[Skills extension](https://modelcontextprotocol.io/extensions/skills/overview): the binary embeds
+the file when it is built, so whichever way you installed the server — `dnx`, an archive,
+`claude mcp add`, an `.mcp.json` — the skill comes with it, written for exactly the tools that
+binary has. Claude Code loads it from version 2.1.331, over protocol revision 2026-07-28, and lists it
+as `<server>:sonarqube-code-quality`; VS Code loads MCP skills by default from 1.147.
+`SONARQUBE_MCP_SKILLS=off` turns this off.
+
+Claude Code settles the protocol revision when it starts the server. A stdio server that is slow to
+start can end up on the older handshake, which carries no MCP skills, and with
+`MCP_PROTOCOL_NEGOTIATION` unset Claude Code can then skip asking it again for up to seven days. The
+binary itself starts in milliseconds, but the first `dnx` run of a version, after an install or an
+upgrade, downloads the package first. So after installing or upgrading, start that version once
+yourself before Claude Code does:
+
+```bash
+dnx mcp-sonarqube@<version> --yes -- status
+```
+
+`<version>` is the one your configuration names. Any command that starts the binary works; `status`
+also shows which settings the server will use. The binary from the archives has no download to wait
+for. If the skill still does not appear, see [Troubleshooting](#troubleshooting).
+
+MCP skills are not loaded everywhere: not by `claude -p` or the Agent SDK, not through Bedrock,
+Vertex or an API-key login, and on a Team or Enterprise plan only once an admin enables them
+([the full list](https://code.claude.com/docs/en/mcp#requirements-for-skills-from-mcp-servers)). The
+plugin below covers those, and it turns serving off so that the skill is not listed twice.
 
 ### Claude Code: the plugin
 
@@ -457,12 +493,15 @@ Both the skill and the plugin manifests are checked against the server on every 
 cross-references every tool the skill names against the real tool inventory in both directions, so
 it can neither name a tool that does not exist nor quietly omit one that does; another asserts that
 the plugin's skill path still resolves, that its version is the one in `CHANGELOG.md`, that the
-`dnx` pin matches it, and that every credential it prompts for reaches the server.
+`dnx` pin matches it, and that every credential it prompts for reaches the server. A third reads the
+skill back from the server over the protocol, the way a client does, and compares it with the file
+byte for byte.
 
 ## Troubleshooting
 
 Start with `sonarqube-mcp status`: it prints the base URL, whether a token is set, the organization,
-the default project and the read-only flag, then probes the credential — and none of the values.
+the default project, the read-only flag and whether the skill is served, then probes the credential —
+and none of the values.
 
 **"No SonarQube token is configured".** `SONARQUBE_TOKEN` is not visible to the *server process*,
 which is not the same as not being set in your shell: MCP clients launch the server with the
@@ -508,6 +547,17 @@ Cloud sends rule descriptions only to an authenticated request: the identical ca
 status` will tell you whether it is set and whether it is accepted. Until then the tool degrades
 rather than fails: `sections` is empty, a `note` says why, and the rule's name, impacts and
 clean-code attribute are still returned.
+
+**Claude Code lists the tools but not the skill.** Run `/mcp` and open the server's page. If it has
+no **Protocol** row, Claude Code is using the older handshake, which carries no MCP skills. After an
+install or an upgrade through `dnx`, the likely cause is a slow first start while the package
+downloaded, and Claude Code can then skip asking again for up to seven days. Run that version once
+yourself (`dnx mcp-sonarqube@<version> --yes -- status`), set `MCP_PROTOCOL_NEGOTIATION=auto` in the
+environment Claude Code starts in so that it asks again sooner, and select **Reconnect**. If the row
+is there and the skill still is not, check that your setup is one
+[where Claude Code has MCP skills](https://code.claude.com/docs/en/mcp#requirements-for-skills-from-mcp-servers),
+and that `SONARQUBE_MCP_SKILLS` is not `off`. The plugin sets it to `off` on purpose, because it
+installs the skill itself.
 
 **Nothing works and you want to see why.** `SONARQUBE_MCP_LOG_LEVEL=Debug`. All logging goes to
 stderr; MCP clients usually surface it in a server log pane.

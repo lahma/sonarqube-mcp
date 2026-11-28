@@ -22,7 +22,8 @@
         "CLAUDE_PLUGIN_OPTION_SONARQUBE_ORG": "${user_config.sonarqube_org}",
         "CLAUDE_PLUGIN_OPTION_SONARQUBE_URL": "${user_config.sonarqube_url}",
         "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_DEFAULT_PROJECT": "${user_config.sonarqube_default_project}",
-        "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY": "${user_config.sonarqube_read_only}"
+        "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_READ_ONLY": "${user_config.sonarqube_read_only}",
+        "CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS": "off"
       }
     }
   },

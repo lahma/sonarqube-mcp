@@ -82,6 +82,7 @@ public class ConfigurationTests
         Assert.That(options.RejectedBaseUrl, Is.Null);
         Assert.That(options.DefaultProject, Is.Null);
         Assert.That(options.ReadOnly, Is.False);
+        Assert.That(options.ServeSkills, Is.True);
         Assert.That(options.LogLevel, Is.EqualTo(LogLevel.Information));
         Assert.That(options.MaxPageSize, Is.EqualTo(100));
         Assert.That(options.DefaultPageSize, Is.EqualTo(50));
@@ -175,6 +176,38 @@ public class ConfigurationTests
     public void ReadOnlyModeAcceptsTheDocumentedSpellings(string value, bool expected)
     {
         Assert.That(Read(("SONARQUBE_MCP_READ_ONLY", value)).ReadOnly, Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// D34: the shipped skill is served unless something turns it off. The spellings are the
+    /// read-only flag's, and anything else keeps the default - here, on - as every flag does (D12).
+    /// </summary>
+    [TestCase("0", false)]
+    [TestCase("false", false)]
+    [TestCase("NO", false)]
+    [TestCase("off", false)]
+    [TestCase("Off", false)]
+    [TestCase("1", true)]
+    [TestCase("on", true)]
+    [TestCase("sometimes", true)]
+    [TestCase("", true)]
+    public void ServingTheSkillIsOnUnlessTurnedOff(string value, bool expected)
+    {
+        Assert.That(Read(("SONARQUBE_MCP_SKILLS", value)).ServeSkills, Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// The plugin fixes <c>off</c> under the prefixed name, which is read first: it installs the skill
+    /// itself, so its answer wins over whatever the environment it is launched in says.
+    /// </summary>
+    [Test]
+    public void ThePluginsFixedSkillSettingWinsOverTheAmbientOne()
+    {
+        Assert.That(Read(("CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS", "off"), ("SONARQUBE_MCP_SKILLS", "on")).ServeSkills, Is.False);
+        Assert.That(
+            Read(("CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS", " "), ("SONARQUBE_MCP_SKILLS", "off")).ServeSkills,
+            Is.False,
+            "A blank plugin value is absent here too, so the ambient one decides.");
     }
 
     [TestCase("Debug", LogLevel.Debug)]
@@ -307,6 +340,7 @@ public class ConfigurationTests
             ("SONARQUBE_URL", "https://sonarqube.us/"),
             ("SONARQUBE_MCP_DEFAULT_PROJECT", "quartznet_quartznet"),
             ("SONARQUBE_MCP_READ_ONLY", "1"),
+            ("SONARQUBE_MCP_SKILLS", "off"),
             ("SONARQUBE_MCP_LOG_LEVEL", "Debug"),
             ("SONARQUBE_MCP_MAX_PAGE_SIZE", "200"),
             ("SONARQUBE_MCP_DEFAULT_PAGE_SIZE", "25"),
@@ -318,6 +352,7 @@ public class ConfigurationTests
         Assert.That(options.BaseUrl, Is.EqualTo(new Uri("https://sonarqube.us/")));
         Assert.That(options.DefaultProject, Is.EqualTo("quartznet_quartznet"));
         Assert.That(options.ReadOnly, Is.True);
+        Assert.That(options.ServeSkills, Is.False);
         Assert.That(options.LogLevel, Is.EqualTo(LogLevel.Debug));
         Assert.That(options.MaxPageSize, Is.EqualTo(200));
         Assert.That(options.DefaultPageSize, Is.EqualTo(25));

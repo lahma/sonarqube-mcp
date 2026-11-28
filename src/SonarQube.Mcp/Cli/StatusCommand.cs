@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using SonarQube.Mcp.Authentication;
 using SonarQube.Mcp.Configuration;
 using SonarQube.Mcp.Http;
+using SonarQube.Mcp.Tools;
 
 namespace SonarQube.Mcp.Cli;
 
@@ -80,6 +81,7 @@ internal static class StatusCommand
         output.WriteLine($"  Organization:      {CliRuntime.Describe(options.Organization)}");
         output.WriteLine($"  Default project:   {CliRuntime.Describe(options.DefaultProject)}");
         output.WriteLine($"  Read-only mode:    {(options.ReadOnly ? "on - the five write tools are not registered" : "off")}");
+        output.WriteLine($"  Skill over MCP:    {(options.ServeSkills ? "on - serves " + ServedSkill.Uri : "off - SONARQUBE_MCP_SKILLS turns it off")}");
 
         if (options.RejectedBaseUrl is { } rejected)
         {

@@ -159,12 +159,12 @@ partial class Build
             // The fallback ships a program too, so it answers a handshake before it ships: run the way
             // the CLI runs a framework-dependent tool, `dotnet sonarqube-mcp.dll`.
             var dll = ExtractPackage(PackageFile("any")).GlobFiles($"tools/**/{ProductName}.dll").Single();
-            var (tools, readOnlyTools) = AssertServerAnswers(new ServerUnderTest("dotnet", $"\"{dll}\"", dll.Parent));
+            var answers = AssertServerAnswers(new ServerUnderTest("dotnet", $"\"{dll}\"", dll.Parent));
 
             ReportSummary(_ => _
                 .AddPair("Version", Version)
                 .AddPair("Packages", "pointer, any")
-                .AddPair("Fallback tools", $"{tools}/{readOnlyTools}"));
+                .AddPair("Fallback tools", $"{answers.Tools}/{answers.ReadOnlyTools}"));
         });
 
     Target PackRuntime => _ => _
@@ -202,11 +202,11 @@ partial class Build
             }
 
             var glibc = IsLinuxRuntime ? AssertGlibcFloor(binary) : null;
-            var (tools, readOnlyTools) = AssertServerAnswers(new ServerUnderTest(binary, string.Empty, binary.Parent));
+            var answers = AssertServerAnswers(new ServerUnderTest(binary, string.Empty, binary.Parent));
 
             ReportSummary(_ => _
                 .AddPair("Package", PackageFile(Runtime).Name)
-                .AddPair("Tools", $"{tools}/{readOnlyTools}")
+                .AddPair("Tools", $"{answers.Tools}/{answers.ReadOnlyTools}")
                 .AddPairWhenValueNotNull("Needs glibc", glibc));
         });
 

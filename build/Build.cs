@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -309,36 +310,58 @@ partial class Build : FalloutBuild,
     }
 
     Target SmokeTest => _ => _
-        .Description("Runs a real stdio JSON-RPC handshake against the published AOT binary, in both modes")
+        .Description("Runs real stdio JSON-RPC exchanges against the published AOT binary, on both protocol revisions")
         .DependsOn(PublishAot)
         .Executes(() =>
         {
-            var (tools, readOnlyTools) = AssertServerAnswers(PublishedServer);
+            var answers = AssertServerAnswers(PublishedServer);
 
             ReportSummary(_ => _
-                .AddPair("Tools", tools.ToString())
-                .AddPair("Read-only tools", readOnlyTools.ToString()));
+                .AddPair("Tools", answers.Tools.ToString())
+                .AddPair("Read-only tools", answers.ReadOnlyTools.ToString())
+                .AddPair("tools/list bytes", $"{answers.ToolsListBytes} on {InitializeRevision}, " +
+                                             $"{answers.PerRequestToolsListBytes} on {PerRequestRevision}"));
         });
 
     /// <summary>How to start one server under test: a native binary, or <c>dotnet</c> with a framework-dependent dll.</summary>
     sealed record ServerUnderTest(string FileName, string Arguments, string WorkingDirectory);
 
+    /// <summary>What the exchanges with one server found: tool counts, and the size of tools/list on each revision.</summary>
+    sealed record ServerAnswers(int Tools, int ReadOnlyTools, int ToolsListBytes, int PerRequestToolsListBytes);
+
+    /// <summary>One JSON-RPC response, with the size of the line it arrived on.</summary>
+    sealed record Answer(JsonElement Json, int Bytes);
+
     ServerUnderTest PublishedServer => new(PublishedExecutable, string.Empty, PublishDirectory);
 
+    /// <summary>The revision of the two initialize legs: the handshake every client before 2026-07-28 performs.</summary>
+    const string InitializeRevision = "2025-06-18";
+
+    /// <summary>The revision with no initialize, and the only one Claude Code loads MCP skills over (D34).</summary>
+    const string PerRequestRevision = "2026-07-28";
+
+    /// <summary>The skill the binary serves over MCP (D34), by name and by the address a host reads it at.</summary>
+    const string ServedSkillName = "sonarqube-code-quality";
+    const string ServedSkillUri = "skill://" + ServedSkillName + "/SKILL.md";
+
+    /// <summary>The repository's one copy of the served skill, which the binary embeds at build time.</summary>
+    AbsolutePath ServedSkillFile => RootDirectory / ".claude" / "skills" / ServedSkillName / "SKILL.md";
+
     /// <summary>
-    /// The two handshake legs every shipped binary must pass, returning how many tools each listed.
+    /// The three exchanges every shipped binary must pass: the two initialize legs, and one on the
+    /// 2026-07-28 revision.
     /// </summary>
-    (int Tools, int ReadOnlyTools) AssertServerAnswers(ServerUnderTest server)
+    ServerAnswers AssertServerAnswers(ServerUnderTest server)
     {
         // Leg 1: a clean environment. No token is configured, which proves the handshake completes
         // without credentials.
-        var fullNames = Handshake(server, environment: null, ExpectedToolNames);
+        var (fullNames, toolsListBytes) = Handshake(server, environment: null, ExpectedToolNames);
 
         // Leg 2: the same handshake with the read-only flag set. This is the end-to-end proof that the
         // flag removes the write tools from *registration* rather than rejecting them at call time - a
         // runtime check would still list them here.
         var readOnlyExpected = ExpectedToolNames.Except(WriteToolNames, StringComparer.Ordinal).ToArray();
-        var readOnlyNames = Handshake(
+        var (readOnlyNames, _) = Handshake(
             server,
             new Dictionary<string, string> { ["SONARQUBE_MCP_READ_ONLY"] = "1" },
             readOnlyExpected);
@@ -349,25 +372,108 @@ partial class Build : FalloutBuild,
                 $"tools/list under SONARQUBE_MCP_READ_ONLY=1 still returned the write tool '{write}'");
         }
 
-        return (fullNames.Length, readOnlyNames.Length);
+        // Leg 3: the 2026-07-28 revision, which has no initialize, in the same clean environment as
+        // leg 1 - so the skill is served, as it is by default (D34).
+        var perRequestToolsListBytes = Discover(server);
+
+        return new ServerAnswers(fullNames.Length, readOnlyNames.Length, toolsListBytes, perRequestToolsListBytes);
     }
 
     /// <summary>
-    /// Drives one handshake and asserts the inventory it answers with, returning the names for any
-    /// further assertion the caller wants to make.
+    /// Drives one initialize handshake and asserts the inventory it answers with, returning the names
+    /// for any further assertion the caller wants to make, and the size of the tools/list response.
     /// </summary>
-    string[] Handshake(ServerUnderTest server, IReadOnlyDictionary<string, string> environment, string[] expectedToolNames)
+    (string[] Names, int ToolsListBytes) Handshake(ServerUnderTest server, IReadOnlyDictionary<string, string> environment, string[] expectedToolNames)
     {
-        var responses = RunHandshake(server, environment);
+        var responses = RunExchange(server, environment, InitializeRequests);
 
-        var serverName = responses[InitializeId]
-            .GetProperty("result").GetProperty("serverInfo").GetProperty("name").GetString();
+        var serverName = Result(responses, InitializeId)
+            .GetProperty("serverInfo").GetProperty("name").GetString();
         Assert.True(serverName == ProductName,
             $"initialize returned serverInfo.name '{serverName}', expected '{ProductName}'");
 
-        var toolsElement = responses[ToolsListId].GetProperty("result").GetProperty("tools");
+        var toolNames = AssertToolNames(Result(responses, ToolsListId), expectedToolNames, InitializeRevision);
+        AssertArgumentRefusal(Result(responses, ArgumentCheckId));
+
+        Log.Information("Handshake OK on {Revision}: {Server} exposed {Count} tool(s){Mode}; tools/list was {Bytes} bytes",
+            InitializeRevision,
+            serverName,
+            toolNames.Length,
+            environment == null ? string.Empty : " with " + string.Join(", ", environment.Select(x => $"{x.Key}={x.Value}")),
+            responses[ToolsListId].Bytes);
+
+        return (toolNames, responses[ToolsListId].Bytes);
+    }
+
+    /// <summary>
+    /// Drives the 2026-07-28 exchange - server/discover, tools/list, the same mis-cased tools/call and
+    /// skills/list - and returns the size of the tools/list response.
+    /// </summary>
+    /// <remarks>
+    /// On this revision there is no initialize: every request carries the protocol version, the
+    /// client's capabilities and its identity in <c>_meta</c>, and server/discover is how a client
+    /// learns what the server offers. It is the only revision Claude Code loads MCP skills over, so it
+    /// is where the served skill (D34) is proven: the extension declared, the skill listed, and its
+    /// manifest describing the repository's file byte for byte - which also proves the file survived
+    /// into the native binary as the embedded resource the server reads.
+    /// </remarks>
+    int Discover(ServerUnderTest server)
+    {
+        var responses = RunExchange(server, environment: null, PerRequestRequests);
+
+        // The 2026-07-28 revision carries the server's identity in the result's _meta, not its body.
+        var discover = Result(responses, InitializeId);
+        var serverName = discover.GetProperty("_meta").GetProperty("io.modelcontextprotocol/serverInfo")
+            .GetProperty("name").GetString();
+        Assert.True(serverName == ProductName,
+            $"server/discover returned serverInfo.name '{serverName}', expected '{ProductName}'");
+
+        var versions = discover.GetProperty("supportedVersions").EnumerateArray().Select(x => x.GetString()).ToArray();
+        Assert.True(versions.Contains(PerRequestRevision, StringComparer.Ordinal),
+            $"server/discover supports [{string.Join(", ", versions)}], expected {PerRequestRevision} among them");
+
+        var capabilities = discover.GetProperty("capabilities");
+        Assert.True(
+            capabilities.TryGetProperty("extensions", out var extensions) &&
+            extensions.TryGetProperty("io.modelcontextprotocol/skills", out _),
+            $"server/discover declared no io.modelcontextprotocol/skills extension: {capabilities}");
+        Assert.True(capabilities.TryGetProperty("resources", out _),
+            $"server/discover declared no resources capability, which the skills extension requires: {capabilities}");
+
+        var toolNames = AssertToolNames(Result(responses, ToolsListId), ExpectedToolNames, PerRequestRevision);
+        AssertArgumentRefusal(Result(responses, ArgumentCheckId));
+
+        var skills = Result(responses, SkillsListId).GetProperty("skills").EnumerateArray().ToArray();
+        Assert.True(skills.Length == 1, $"skills/list returned {skills.Length} skill(s), expected exactly {ServedSkillName}");
+
+        var skill = skills[0];
+        var uri = skill.GetProperty("uri").GetString();
+        var name = skill.GetProperty("frontmatter").GetProperty("name").GetString();
+        Assert.True(uri == ServedSkillUri && name == ServedSkillName,
+            $"skills/list returned '{name}' at '{uri}', expected '{ServedSkillName}' at '{ServedSkillUri}'");
+
+        var bytes = File.ReadAllBytes(ServedSkillFile);
+        var digest = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(bytes));
+        var files = skill.GetProperty("resources").EnumerateArray().ToArray();
+        Assert.True(
+            files.Length == 1 &&
+            files[0].GetProperty("digest").GetString() == digest &&
+            files[0].GetProperty("size").GetInt64() == bytes.Length,
+            $"skills/list's manifest {skill.GetProperty("resources")} does not describe {ServedSkillFile} " +
+            $"({bytes.Length} bytes, {digest}); the binary serves a different file than the repository holds");
+
+        Log.Information("Discover OK on {Revision}: {Server} exposed {Count} tool(s) and the skill {Skill}; tools/list was {Bytes} bytes",
+            PerRequestRevision, serverName, toolNames.Length, name, responses[ToolsListId].Bytes);
+
+        return responses[ToolsListId].Bytes;
+    }
+
+    /// <summary>Asserts a tools/list result names exactly the expected tools, and returns them sorted.</summary>
+    static string[] AssertToolNames(JsonElement result, string[] expectedToolNames, string revision)
+    {
+        var toolsElement = result.GetProperty("tools");
         Assert.True(toolsElement.ValueKind == JsonValueKind.Array,
-            $"tools/list returned a '{toolsElement.ValueKind}' for 'tools', expected an array");
+            $"tools/list on {revision} returned a '{toolsElement.ValueKind}' for 'tools', expected an array");
 
         var toolNames = toolsElement.EnumerateArray()
             .Select(x => x.GetProperty("name").GetString())
@@ -377,36 +483,79 @@ partial class Build : FalloutBuild,
         var expected = expectedToolNames.OrderBy(x => x, StringComparer.Ordinal).ToArray();
 
         Assert.True(toolNames.SequenceEqual(expected, StringComparer.Ordinal),
-            $"tools/list returned [{string.Join(", ", toolNames)}], expected [{string.Join(", ", expected)}]");
-
-        // D33 on the binary itself: a mis-cased argument is answered with the right spelling, as a tool
-        // error, instead of the SDK's unexplained "An error occurred invoking 'getRule'." It is refused
-        // before the tool runs, so this needs neither a token nor the network.
-        var call = responses[ArgumentCheckId].GetProperty("result");
-        var refusal = call.GetProperty("content")[0].GetProperty("text").GetString();
-        Assert.True(
-            call.GetProperty("isError").GetBoolean() &&
-            refusal?.Contains("'RuleKey' is spelled 'ruleKey'", StringComparison.Ordinal) == true,
-            $"tools/call getRule with a mis-cased RuleKey answered '{refusal}', expected the argument-name refusal (D33)");
-
-        Log.Information("Handshake OK: {Server} exposed {Count} tool(s){Mode}",
-            serverName,
-            toolNames.Length,
-            environment == null ? string.Empty : " with " + string.Join(", ", environment.Select(x => $"{x.Key}={x.Value}")));
+            $"tools/list on {revision} returned [{string.Join(", ", toolNames)}], expected [{string.Join(", ", expected)}]");
 
         return toolNames;
     }
 
+    /// <summary>
+    /// D33 on the binary itself: a mis-cased argument is answered with the right spelling, as a tool
+    /// error, instead of the SDK's unexplained "An error occurred invoking 'getRule'." It is refused
+    /// before the tool runs, so this needs neither a token nor the network.
+    /// </summary>
+    static void AssertArgumentRefusal(JsonElement result)
+    {
+        var refusal = result.GetProperty("content")[0].GetProperty("text").GetString();
+        Assert.True(
+            result.GetProperty("isError").GetBoolean() &&
+            refusal?.Contains("'RuleKey' is spelled 'ruleKey'", StringComparison.Ordinal) == true,
+            $"tools/call getRule with a mis-cased RuleKey answered '{refusal}', expected the argument-name refusal (D33)");
+    }
+
+    /// <summary>The <c>result</c> of one response, failing with the server's error when it answered one instead.</summary>
+    static JsonElement Result(IReadOnlyDictionary<int, Answer> responses, int id)
+    {
+        var response = responses[id].Json;
+
+        Assert.True(!response.TryGetProperty("error", out var error),
+            $"Request {id} was answered with an error: {error}");
+
+        return response.GetProperty("result");
+    }
+
+    // The ids the requests below use. server/discover takes initialize's id, because each exchange
+    // opens with exactly one of the two.
     const int InitializeId = 1;
     const int ToolsListId = 2;
     const int ArgumentCheckId = 3;
+    const int SkillsListId = 4;
 
     /// <summary>
-    /// Spawns the server, drives one initialize / initialized / tools/list / tools/call exchange and
-    /// returns the responses keyed by JSON-RPC id.
+    /// The initialize handshake, tools/list and the D33 call, on <see cref="InitializeRevision"/>.
     /// </summary>
     /// <remarks>
-    /// stdin is deliberately held open until both responses have been read: the stdio transport
+    /// The literal ids must stay in sync with the constants above; the JSON is written out verbatim
+    /// rather than interpolated so it reads exactly as it goes on the wire.
+    /// </remarks>
+    static readonly string[] InitializeRequests =
+    [
+        """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}""",
+        """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
+        """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
+        """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getRule","arguments":{"RuleKey":"csharpsquid:S2259"}}}""",
+    ];
+
+    /// <summary>
+    /// server/discover, tools/list, the D33 call and skills/list, on <see cref="PerRequestRevision"/>.
+    /// </summary>
+    /// <remarks>
+    /// Every request carries the revision's three <c>_meta</c> keys; without the client capabilities
+    /// the server answers -32602. The same literal-JSON rule as <see cref="InitializeRequests"/>.
+    /// </remarks>
+    static readonly string[] PerRequestRequests =
+    [
+        """{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getRule","arguments":{"RuleKey":"csharpsquid:S2259"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+        """{"jsonrpc":"2.0","id":4,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{},"io.modelcontextprotocol/clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}}""",
+    ];
+
+    /// <summary>
+    /// Spawns the server, writes <paramref name="requests"/> to its stdin and returns the responses
+    /// keyed by JSON-RPC id, once every request that has an id is answered.
+    /// </summary>
+    /// <remarks>
+    /// stdin is deliberately held open until every response has been read: the stdio transport
     /// tears down as soon as stdin hits EOF and drops whatever is still in flight, so closing
     /// stdin first loses responses. Responses are matched by id because the order is not
     /// guaranteed.
@@ -416,17 +565,18 @@ partial class Build : FalloutBuild,
     /// which is how the read-only leg differs from the first one. Null inherits the environment
     /// unchanged.
     /// </param>
-    IReadOnlyDictionary<int, JsonElement> RunHandshake(ServerUnderTest server, IReadOnlyDictionary<string, string> environment = null)
+    IReadOnlyDictionary<int, Answer> RunExchange(ServerUnderTest server, IReadOnlyDictionary<string, string> environment, string[] requests)
     {
-        // The literal ids must stay in sync with InitializeId / ToolsListId / ArgumentCheckId below; the JSON is
-        // written out verbatim rather than interpolated so it reads exactly as it goes on the wire.
-        var requests = new[]
+        // The ids to wait for: every request but a notification.
+        var awaited = new List<int>();
+        foreach (var request in requests)
         {
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fallout-smoketest","version":"1.0.0"}}}""",
-            """{"jsonrpc":"2.0","method":"notifications/initialized"}""",
-            """{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}""",
-            """{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"getRule","arguments":{"RuleKey":"csharpsquid:S2259"}}}""",
-        };
+            using var document = JsonDocument.Parse(request);
+            if (document.RootElement.TryGetProperty("id", out var id))
+            {
+                awaited.Add(id.GetInt32());
+            }
+        }
 
         var startInfo = new ProcessStartInfo
                         {
@@ -443,13 +593,18 @@ partial class Build : FalloutBuild,
                         };
 
         // ProcessStartInfo.Environment starts as a copy of this process's block, so assigning here
-        // overrides one variable and leaves PATH and the rest intact.
+        // overrides one variable and leaves PATH and the rest intact. The skill switch is cleared
+        // first, under both of its names (D34): the legs assert the default, which an ambient value
+        // left over from a plugin-launched shell would otherwise decide.
+        startInfo.Environment.Remove("SONARQUBE_MCP_SKILLS");
+        startInfo.Environment.Remove("CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS");
+
         foreach (var variable in environment ?? new Dictionary<string, string>())
         {
             startInfo.Environment[variable.Key] = variable.Value;
         }
 
-        var responses = new Dictionary<int, JsonElement>();
+        var responses = new Dictionary<int, Answer>();
         var diagnostics = new List<string>();
         Exception readerFailure = null;
 
@@ -488,7 +643,7 @@ partial class Build : FalloutBuild,
                     {
                         lock (responses)
                         {
-                            responses[value] = document.RootElement.Clone();
+                            responses[value] = new Answer(document.RootElement.Clone(), Encoding.UTF8.GetByteCount(line));
                         }
                     }
                 }
@@ -513,8 +668,7 @@ partial class Build : FalloutBuild,
             {
                 lock (responses)
                 {
-                    if (responses.ContainsKey(InitializeId) && responses.ContainsKey(ToolsListId) &&
-                        responses.ContainsKey(ArgumentCheckId))
+                    if (awaited.All(responses.ContainsKey))
                     {
                         break;
                     }
@@ -534,15 +688,15 @@ partial class Build : FalloutBuild,
                 }
 
                 Assert.True(stopwatch.Elapsed < SmokeTestTimeout,
-                    $"Timed out after {SmokeTestTimeout.TotalSeconds:0} s waiting for the initialize and " +
-                    $"tools/list responses.{FormatDiagnostics(diagnostics)}");
+                    $"Timed out after {SmokeTestTimeout.TotalSeconds:0} s waiting for responses to requests " +
+                    $"{string.Join(", ", awaited)}.{FormatDiagnostics(diagnostics)}");
 
                 Thread.Sleep(millisecondsTimeout: 25);
             }
 
             lock (responses)
             {
-                return new Dictionary<int, JsonElement>(responses);
+                return new Dictionary<int, Answer>(responses);
             }
         }
         finally
