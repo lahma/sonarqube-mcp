@@ -67,6 +67,14 @@ public class ToolBehaviourTests
     private const string CleanCoverageFile =
         "apache-rat-core/src/main/java/org/apache/rat/annotation/ApacheV2LicenseAppender.java";
 
+    /// <summary>
+    /// A measured file of 1,111 lines whose first sixty are its license header and imports: lines
+    /// 1–2000 carry 17 uncovered and 7 partially covered lines, lines 1–60 not one <c>lineHits</c>
+    /// (live, 2026-11-28).
+    /// </summary>
+    private const string HeaderCoverageFile =
+        "apache-rat-core/src/main/java/org/apache/rat/ReportConfiguration.java";
+
     private static readonly string[] Ncloc = ["ncloc"];
     private static readonly string[] NclocAndRating = ["ncloc", "sqale_rating", "new_coverage"];
 
@@ -2218,6 +2226,53 @@ public class ToolBehaviourTests
 
         Assert.That(result.UncoveredLines, Is.Empty);
         Assert.That(result.Note!, Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("No line in this range").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A window with no coverage data says something about the file only when the window is the whole
+    /// file; any other window says it about the range.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The header case is the live one: lines 1–60 of <see cref="HeaderCoverageFile"/> answered sixty
+    /// lines and not one <c>lineHits</c>, and the note used to tell the caller that the file was never
+    /// measured and the analysis should publish a coverage report, about a file with 17 uncovered
+    /// lines further down.
+    /// </para>
+    /// <para>
+    /// <c>sources/lines</c> stops at the file's last line (verified 2026-11-28: lines 1–2000 of that
+    /// file answered 1,111), so an answer that reaches <c>to</c> may have more file after it, and a
+    /// window that starts after line 1 has file before it. The tail case is the second: it ends early,
+    /// but it does not start at the top.
+    /// </para>
+    /// </remarks>
+    [TestCase(1, 60, 60)]
+    [TestCase(1100, 1200, 1111)]
+    public async Task AWindowWithNoCoverageDataInsideAFileIsReportedAsTheRangeNotTheFile(int from, int to, int last)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(LinesWithoutCoverage(from, last));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HeaderCoverageFile,
+            projectKey: CoverageProject,
+            from: from,
+            to: to,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.UncoveredLines, Is.Empty);
+        Assert.That(result.Note!, !Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("no coverage data for this file").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("No line in this range has coverage data").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("no executable line").Using(StringComparison.Ordinal));
+        Assert.That(
+            result.Note!,
+            Contains.Substring("getComponentMeasures with metricKeys [\"coverage\"] on this file").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2313,6 +2368,19 @@ public class ToolBehaviourTests
             result.Note,
             Contains.Substring("no line in this range is uncovered or partially covered").Using(StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// A <c>sources/lines</c> answer for lines <paramref name="first"/> to <paramref name="last"/> with
+    /// no coverage fields, which is what a license header looks like inside a measured file.
+    /// </summary>
+    private static string LinesWithoutCoverage(int first, int last) =>
+        "{\"sources\":[" +
+        string.Join(
+            ",",
+            Enumerable.Range(first, last - first + 1).Select(line => string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{{\"line\":{line},\"code\":\"<span>// line {line}</span>\"}}"))) +
+        "]}";
 
     [Test]
     public async Task ARangeWiderThanTheServerCapIsRefusedWithoutCallingTheApi()

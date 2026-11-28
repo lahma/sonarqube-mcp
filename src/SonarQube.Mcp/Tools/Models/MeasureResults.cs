@@ -312,7 +312,10 @@ internal sealed record FileCoverageResult
     /// </summary>
     public IReadOnlyList<FileCoverageLine> Lines { get; init; } = [];
 
-    /// <summary>Says which lines were included and warns when the file has no coverage data at all.</summary>
+    /// <summary>
+    /// Says which lines were included and what empty line lists mean: covered, a range with no
+    /// executable line, or a file read whole with no coverage data at all.
+    /// </summary>
     public string? Note { get; init; }
 
     /// <summary>The file's page in SonarQube's code browser.</summary>
