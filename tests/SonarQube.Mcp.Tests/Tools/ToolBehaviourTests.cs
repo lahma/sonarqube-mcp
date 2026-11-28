@@ -2623,6 +2623,70 @@ public class ToolBehaviourTests
         Assert.That(RequestUrl.QueryValue(reread, "pullRequest"), Is.EqualTo("3735"));
         Assert.That(RequestUrl.QueryValue(reread, "branch"), Is.Null);
         Assert.That(result.AvailableTransitions, Is.EqualTo<string[]>(["reopen"]));
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// D38: SonarQube applied the transition and answered with the issue's new state, so a re-read
+    /// that fails afterwards - for want of an answer, or with any refusal, the token's own included -
+    /// leaves that answer standing. availableTransitions is absent rather than empty, and the note
+    /// says the transition was applied: reported as an error, it would invite a second transition,
+    /// which fails as illegal from the new state.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    [TestCase(ReadFailure.NotFound)]
+    [TestCase(ReadFailure.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden)]
+    public async Task ATransitionWhoseIssueCannotBeReadBackIsStillReportedAsApplied(ReadFailure failure)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.TransitionWithoutTransitions);
+        handler.Fallback = _ => ReadFailures.Answer(failure);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.TransitionIssueAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            IssueKey,
+            "accept",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(1 + ReadFailures.Attempts(failure)));
+        Assert.That(RequestUrl.Path(handler.Requests[^1].Uri), Is.EqualTo("/api/issues/search"));
+
+        Assert.That(result.Key, Is.EqualTo(IssueKey));
+        Assert.That(result.IssueStatus, Is.EqualTo("ACCEPTED"));
+        Assert.That(result.File, Is.EqualTo("src/Quartz/Core/QuartzScheduler.cs"));
+        Assert.That(result.AvailableTransitions, Is.Null);
+        Assert.That(result.Note, Contains.Substring("The transition was applied").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("call getIssue").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>The caller's cancellation is never absorbed, not even after a write that went through.</summary>
+    [Test]
+    public async Task CancellingTheReadBackAfterATransitionCancelsTheCall()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CurrentContext.CancellationToken);
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.TransitionWithoutTransitions);
+        handler.Enqueue(ReadFailures.Cancelling(cancellation));
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            IssueWriteTools.TransitionIssueAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                IssueKey,
+                "accept",
+                cancellationToken: cancellation.Token));
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(2));
     }
 
     [Test]
@@ -2813,6 +2877,97 @@ public class ToolBehaviourTests
         Assert.That(result.Status, Is.EqualTo("REVIEWED"));
         Assert.That(result.Resolution, Is.EqualTo("SAFE"));
         Assert.That(result.File, Is.EqualTo("src/Quartz.Examples.AspNetCore/appsettings.json"));
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// D38: <c>hotspots/change_status</c> answered 204, so the status is recorded whatever the
+    /// read-back says afterwards. A failed read-back reports the status and resolution as they were
+    /// requested, without the fields only the read-back carries, and says so - never an error, which
+    /// would invite a second call that appends its comment a second time.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    [TestCase(ReadFailure.NotFound)]
+    [TestCase(ReadFailure.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden)]
+    public async Task AHotspotStatusThatCannotBeReadBackIsStillReportedAsRecorded(ReadFailure failure)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Fallback = _ => ReadFailures.Answer(failure);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.SetHotspotStatusAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HotspotKey,
+            "reviewed",
+            "safe",
+            comment: "Placeholder value.",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(1 + ReadFailures.Attempts(failure)));
+        Assert.That(RequestUrl.Path(handler.Requests[^1].Uri), Is.EqualTo("/api/hotspots/show"));
+
+        Assert.That(result.Key, Is.EqualTo(HotspotKey));
+        Assert.That(result.Status, Is.EqualTo("REVIEWED"));
+        Assert.That(result.Resolution, Is.EqualTo("SAFE"));
+        Assert.That(result.Message, Is.Null);
+        Assert.That(result.File, Is.Null);
+        Assert.That(result.Line, Is.Null);
+        Assert.That(result.Url, Is.Null);
+        Assert.That(result.Note, Contains.Substring("recorded status REVIEWED with resolution SAFE").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("call getHotspot").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>A status put back on the list carries no resolution, and the note does not invent one.</summary>
+    [Test]
+    public async Task AHotspotPutBackToReviewThatCannotBeReadBackIsReportedWithoutAResolution()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Fallback = _ => ReadFailures.Answer(ReadFailure.NotFound);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.SetHotspotStatusAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HotspotKey,
+            "TO_REVIEW",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Status, Is.EqualTo("TO_REVIEW"));
+        Assert.That(result.Resolution, Is.Null);
+        Assert.That(result.Note, Contains.Substring("recorded status TO_REVIEW,").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>The caller's cancellation is never absorbed, not even after a write that went through.</summary>
+    [Test]
+    public async Task CancellingTheReadBackAfterAHotspotStatusChangeCancelsTheCall()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CurrentContext.CancellationToken);
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Enqueue(ReadFailures.Cancelling(cancellation));
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            IssueWriteTools.SetHotspotStatusAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                HotspotKey,
+                "REVIEWED",
+                "SAFE",
+                cancellationToken: cancellation.Token));
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(2));
     }
 
     [Test]

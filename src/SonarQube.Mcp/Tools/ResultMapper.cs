@@ -1088,6 +1088,26 @@ internal static class ResultMapper
         };
     }
 
+    /// <summary>
+    /// Maps a transition SonarQube applied when the issue could not be read back for the transitions
+    /// that are legal next (D38): the new state the operation answered with, and no list.
+    /// </summary>
+    /// <param name="response">The operation's answer, which carries the issue's new state.</param>
+    /// <param name="reason">Why the read-back failed, from <see cref="FollowUpFailure.Describe"/>.</param>
+    /// <param name="baseUrl">The server base URL.</param>
+    internal static IssueTransitionResult TransitionNotReadBack(
+        IssueOperationResponseDto response,
+        string reason,
+        string baseUrl) =>
+        Transition(response, availableTransitions: null, baseUrl) with
+        {
+            AvailableTransitions = null,
+            Note = "The transition was applied: SonarQube answered with the issue's new state, which this result " +
+                   "reports. The transitions legal from that state could not be read back (" + reason + "), so " +
+                   "availableTransitions is absent, not empty. Do not apply the transition again; call getIssue for " +
+                   "what is legal next.",
+        };
+
     /// <summary>Maps the result of an assignment.</summary>
     internal static IssueAssignResult Assign(IssueOperationResponseDto response, string baseUrl)
     {
@@ -1144,6 +1164,31 @@ internal static class ResultMapper
             Url = ComponentKeys.HotspotUrl(baseUrl, response.Project?.Key, response.Key, default),
         };
     }
+
+    /// <summary>
+    /// Maps a status change SonarQube recorded when the hotspot could not be read back (D38): the
+    /// status and resolution that were requested, and nothing only the read-back knows — not even the
+    /// link, which needs the hotspot's project.
+    /// </summary>
+    /// <param name="hotspotKey">The hotspot.</param>
+    /// <param name="status">The status that was set.</param>
+    /// <param name="resolution">The resolution that was set, if any.</param>
+    /// <param name="reason">Why the read-back failed, from <see cref="FollowUpFailure.Describe"/>.</param>
+    internal static HotspotStatusResult HotspotStatusNotReadBack(
+        string hotspotKey,
+        string status,
+        string? resolution,
+        string reason) => new()
+        {
+            Key = hotspotKey,
+            Status = status,
+            Resolution = resolution,
+            Note = "SonarQube Cloud recorded status " + status +
+                   (resolution is null ? "," : " with resolution " + resolution + ",") +
+                   " but the hotspot could not be read back afterwards (" + reason + "), so this reports the status " +
+                   "as it was requested, without the hotspot's message, file, line and link. Setting it again changes " +
+                   "nothing but would append any comment a second time; call getHotspot to read it.",
+        };
 
     // -----------------------------------------------------------------------------------------
     // Shared helpers
@@ -1583,13 +1628,18 @@ internal static class ResultMapper
     /// <param name="scope">The scope waited on.</param>
     /// <param name="gate">The quality gate, read once the analysis succeeded.</param>
     /// <param name="baseUrl">The server base URL.</param>
+    /// <param name="gateUnread">
+    /// Why the gate of a successful analysis could not be read, from <see cref="FollowUpFailure.Describe"/>,
+    /// or <see langword="null"/> when it was read or was not to be.
+    /// </param>
     internal static AnalysisWaitResult WaitedAnalysis(
         AnalysisWaitOutcome outcome,
         string commit,
         string project,
         AnalysisScope scope,
         QualityGateResult? gate,
-        string baseUrl)
+        string baseUrl,
+        string? gateUnread = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
 
@@ -1610,7 +1660,7 @@ internal static class ResultMapper
             PendingTasks = last.Pending.Count,
             LastTask = lastTask,
             QualityGate = gate,
-            Note = WaitNote(outcome.State, last, lastTask, commit, scope, gate, waitedSeconds),
+            Note = WaitNote(outcome.State, last, lastTask, commit, scope, gate, gateUnread, waitedSeconds),
             Url = ComponentKeys.ProjectUrl(baseUrl, project, scope),
         };
     }
@@ -1623,6 +1673,7 @@ internal static class ResultMapper
         string commit,
         AnalysisScope scope,
         QualityGateResult? gate,
+        string? gateUnread,
         int waitedSeconds)
     {
         var name = ScopeOf(scope);
@@ -1637,8 +1688,13 @@ internal static class ResultMapper
                       " scanner warning(s); the CI log has their text."
                     : string.Empty;
 
+                var verdict = gateUnread is null
+                    ? " The gate is " + (gate?.Status ?? "NONE") + "."
+                    : " Its quality gate could not be read (" + gateUnread + "), so qualityGate is absent; " +
+                      "getQualityGateStatus reads it, and the wait need not be repeated.";
+
                 return "SonarQube has finished analysing " + commit + " on " + name + ", so the quality gate, issues " +
-                       "and measures now describe that commit. The gate is " + (gate?.Status ?? "NONE") + "." + warnings;
+                       "and measures now describe that commit." + verdict + warnings;
             }
 
             case AnalysisWait.Failed:

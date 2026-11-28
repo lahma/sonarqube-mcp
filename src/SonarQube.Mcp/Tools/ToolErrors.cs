@@ -148,7 +148,7 @@ internal static class ToolErrors
     /// .NET 10 stamps it with a cancelled token of its own, so neither the exception type nor its token
     /// says whether anybody cancelled. The wrapped <see cref="TimeoutException"/> does, and checking the
     /// caller's token as well keeps a cancellation that raced the timeout a cancellation. The one rule
-    /// both <see cref="ExecuteAsync"/> and <c>waitForAnalysis</c>'s polling apply.
+    /// both <see cref="ExecuteAsync"/> and <see cref="FollowUpFailure"/> apply.
     /// </remarks>
     /// <param name="exception">What was thrown.</param>
     /// <param name="cancellationToken">The caller's token.</param>
@@ -160,21 +160,20 @@ internal static class ToolErrors
     }
 
     /// <summary>
-    /// Logs a timeout the caller survives instead of reporting it — a poll of <c>waitForAnalysis</c>
-    /// that SonarQube did not answer in time, which the next poll repeats.
+    /// Logs a look the caller survives instead of reporting it — a poll of <c>waitForAnalysis</c> that
+    /// SonarQube did not answer, which the next poll repeats (D38).
     /// </summary>
-    internal static void LogSurvivedTimeout(ToolCallContext context, OperationCanceledException timeout)
+    internal static void LogMissedPoll(ToolCallContext context, Exception failure)
     {
-        ArgumentNullException.ThrowIfNull(timeout);
+        ArgumentNullException.ThrowIfNull(failure);
 
         if (_logger.IsEnabled(LogLevel.Warning))
         {
             _logger.LogWarning(
-                "Tool {Tool} for project {Project}: SonarQube Cloud did not answer one read within {Seconds} s; " +
-                "reading again on the next poll",
+                "Tool {Tool} for project {Project}: one read went unanswered ({Reason}); reading again on the next poll",
                 context.Tool,
                 context.Project,
-                _options.HttpTimeoutSeconds);
+                FollowUpFailure.Describe(failure));
         }
     }
 
