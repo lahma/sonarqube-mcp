@@ -23,17 +23,17 @@ SonarQube Server — the self-hosted and Data Center editions — is explicitly 
 | `listProjects` | Lists the projects in the configured organization with the key every other tool takes as `projectKey`. Start here when the key is unknown: it is not the repository name. | read-only, idempotent |
 | `listComponents` | Lists the files and directories SonarQube analysed, each with its component key and project-relative path. Turns a file on disk into a key, and confirms a file was analysed at all. | read-only, idempotent |
 | `listBranches` | Lists the analysed branches with each one's last analysis date, issue counts and gate status, and which is the main branch. | read-only, idempotent |
-| `listPullRequests` | Lists the analysed pull requests with their gate status and new-code issue counts. Each entry's `key` is what the other tools take as `pullRequest`. | read-only, idempotent |
+| `listPullRequests` | Lists the analysed pull requests with their gate status, new-code issue counts and `commitSha`, the commit the analysis ran on — compare it with the checkout's `HEAD`. Each entry's `key` is what the other tools take as `pullRequest`. | read-only, idempotent |
 | `getQualityGateStatus` | Reads the gate verdict for a project, branch or pull request. `failingConditions` is the pre-filtered list of what is actually wrong, with thresholds and measured values. | read-only, idempotent |
-| `getAnalysisStatus` | What SonarQube is doing with the project right now: analyses queued or running, and the last one that finished, each with the branch or pull request it was for and any error. Call it after a CI build — a green scanner step only means the report was uploaded. | read-only, idempotent |
+| `getAnalysisStatus` | What SonarQube is doing with the project right now: analyses queued or running, and the last one that finished, each with the branch or pull request it was for, the `analysisId` it produced and any error. Call it after a CI build — a green scanner step only means the report was uploaded. | read-only, idempotent |
 | `searchIssues` | Searches issues, newest first, each with its **file path**, line, message, rule and clean-code impacts. Defaults to the outstanding work (`OPEN`, `CONFIRMED`). Filters include the SCM `authors` who wrote the code and SonarQube's own `fixableByAgent` classification. The main triage tool. | read-only, idempotent |
 | `summarizeIssues` | Counts issues grouped by rule, file, directory, severity, quality, status, tag, language, assignee, author or security standard (OWASP Top 10 2021, CWE, SonarSource category) in one call, instead of paging toward the API's 10,000-result ceiling. Files come back as paths, not UUIDs. | read-only, idempotent |
 | `getIssue` | One issue in full: comments, the secondary locations that explain a data-flow finding, and `availableTransitions` — what `transitionIssue` will accept for it. Pass the `projectKey` and the same scope the search used. | read-only, idempotent |
 | `getIssueChangelog` | One issue's history: who changed its status, resolution or assignee, when, and from what. Read it before re-deciding something a reviewer already decided. | read-only, idempotent |
-| `getRule` | Explains one rule: what it flags, why it matters and how to fix it, with the HTML converted to text and code fenced. Call it once per rule, not once per issue; pass an issue's `ruleContext` as `context` to get only that framework's fix. | read-only, idempotent |
-| `searchHotspots` | Searches security hotspots — security-sensitive code awaiting a human decision — with each one's vulnerability probability. SonarQube Cloud is migrating hotspots into issues tagged `former-hotspot`; once a project is migrated this returns nothing and `searchIssues` finds them. | read-only, idempotent |
+| `getRule` | Explains one rule: what it flags, why it matters and how to fix it, with the HTML converted to text and code fenced, and its clean-code impacts — not the legacy severity and type `rules/search` deprecated. Call it once per rule, not once per issue; pass an issue's `ruleContext` as `context` to get only that framework's fix. | read-only, idempotent |
+| `searchHotspots` | Searches security hotspots — security-sensitive code awaiting a human decision — with each one's vulnerability probability. SonarQube Cloud is migrating hotspots into issues tagged `former-hotspot`, and one project can hold both forms, so a security review also runs `searchIssues` with `tags: "former-hotspot"`. | read-only, idempotent |
 | `getHotspot` | One hotspot in full: the risk, what an attacker could do, how to make it safe, the review history, and `canChangeStatus`. | read-only, idempotent |
-| `getComponentMeasures` | Reads named metrics for a project, directory or file. `missingMetrics` says what was not measured, `newCodeValue` carries the new-code number, and ratings come back as `A`–`E`. | read-only, idempotent |
+| `getComponentMeasures` | Reads named metrics for a project, directory or file. `missingMetrics` says what was not measured, `newCodeValue` carries the new-code number and `newCodePeriod` what new code is measured from, and ratings come back as `A`–`E`. | read-only, idempotent |
 | `listComponentMeasures` | The same metrics for every component under a project or directory, one row per file, sortable by a metric — this is how to answer "which files are worst?". | read-only, idempotent |
 | `getMeasuresHistory` | One time series per metric over the analysis history: whether something is getting better or worse, rather than what it is now. | read-only, idempotent |
 | `listMetrics` | The metric catalogue with what each key measures and whether higher is better. Call it instead of guessing a key — a key that does not exist is a silently missing measure, not an error. | read-only, idempotent |
@@ -374,7 +374,8 @@ Two more passes worth knowing, both described in full in the shipped skill:
   "coverage is too low".
 - **Security hotspots.** `searchHotspots` with `status: "TO_REVIEW"`, `getHotspot` for the risk
   description and `canChangeStatus`, then `setHotspotStatus` with `REVIEWED` plus `SAFE` or `FIXED`
-  and a justification comment.
+  and a justification comment — and `searchIssues` with `tags: "former-hotspot"` for the hotspots
+  SonarQube Cloud has already moved into issues, because one project can hold both.
 
 ### `status`
 

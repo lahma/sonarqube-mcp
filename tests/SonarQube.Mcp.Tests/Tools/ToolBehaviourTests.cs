@@ -355,6 +355,33 @@ public class ToolBehaviourTests
     }
 
     /// <summary>
+    /// The commit each pull request was analysed at: what a caller holding a checkout compares with its
+    /// own HEAD to tell an analysis of its push from one of an earlier push. The branch list always
+    /// carried it; the pull request list read it off the wire and dropped it.
+    /// </summary>
+    [Test]
+    public async Task EachPullRequestCarriesTheCommitItsAnalysisRanOn()
+    {
+        using var handler = Stub("project-pull-requests-list.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await ProjectReadTools.ListPullRequestsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(
+            result.PullRequests.Select(pullRequest => pullRequest.CommitSha),
+            Is.EqualTo<string?[]>([
+                "099f79bb92971bf88a1ab98d65af55ce068b297e",
+                "9c7229d73b0f2abb84a7d9c6c8d1fa733ef7cce8",
+            ]));
+        Assert.That(
+            result.PullRequests[0].CommitMessage,
+            Is.EqualTo("TriggerUtils becomes TriggerFireTimes, with shorter Compute methods"));
+    }
+
+    /// <summary>
     /// C14: the gate is read from the two gate measures, not from the deprecated
     /// qualitygates/project_status, and an ungated scope simply has neither measure.
     /// </summary>
@@ -1447,6 +1474,103 @@ public class ToolBehaviourTests
         Assert.That(result.MissingMetrics, Is.Empty);
     }
 
+    /// <summary>
+    /// On a branch the response says what new code is — the period's definition and where it starts
+    /// — and a newCodeValue means little without it. The client always asked for it and the result
+    /// used to drop it.
+    /// </summary>
+    [Test]
+    public async Task ABranchsNewCodePeriodIsReportedBesideItsMeasures()
+    {
+        using var handler = Stub("measures-component-new-code-period.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            ["coverage", "new_coverage", "new_violations"],
+            projectKey: CoverageProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.NewCodePeriod, Is.Not.Null);
+        Assert.That(result.NewCodePeriod!.Mode, Is.EqualTo("previous_version"));
+        Assert.That(result.NewCodePeriod.Since, Is.EqualTo(new DateTimeOffset(2026, 11, 14, 19, 25, 5, TimeSpan.Zero)));
+        Assert.That(result.NewCodePeriod.Parameter, Is.EqualTo("1.0.0-SNAPSHOT"));
+
+        Assert.That(result.Measures.Single(measure => measure.Metric == "new_coverage").NewCodeValue, Is.EqualTo("100.0"));
+        Assert.That(result.MissingMetrics, Is.Empty);
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// <c>quartznet_quartznet</c>'s main branch answers with no period and with no <c>new_*</c>
+    /// measure at all (re-verified 2026-11-28). <c>missingMetrics</c> alone reads that as "not
+    /// measured"; the note says the branch has no new code to measure them in.
+    /// </summary>
+    [Test]
+    public async Task ABranchWithNoNewCodePeriodSaysWhyItsNewCodeMetricsAreMissing()
+    {
+        using var handler = Stub("measures-component.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            NclocAndRating,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.NewCodePeriod, Is.Null);
+        Assert.That(result.MissingMetrics, Is.EqualTo<string[]>(["new_coverage"]));
+
+        Assert.That(result.Note, Is.Not.Null);
+        Assert.That(result.Note, Contains.Substring("no new-code period for this branch").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("new_coverage is missing").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("not because its value is zero").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>A request with no <c>new_*</c> metric leaves the absence of a period nothing to explain.</summary>
+    [Test]
+    public async Task WithoutANewCodeMetricTheMissingPeriodGoesUnremarked()
+    {
+        using var handler = Stub("measures-component.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            ["ncloc", "sqale_rating"],
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.NewCodePeriod, Is.Null);
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// A pull request never carries a period, because its new code is its own diff against the target
+    /// branch. Unexplained, an absent newCodePeriod beside present newCodeValues reads as a
+    /// contradiction.
+    /// </summary>
+    [Test]
+    public async Task OnAPullRequestTheNoteSaysNewCodeIsTheDiff()
+    {
+        using var handler = Stub("measures-component-periods.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            ["new_coverage", "new_violations", "coverage"],
+            pullRequest: "3267",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.NewCodePeriod, Is.Null);
+        Assert.That(result.Measures.Single().NewCodeValue, Is.EqualTo("13"));
+
+        Assert.That(result.Note, Is.Not.Null);
+        Assert.That(result.Note, Contains.Substring("diff against its target branch").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, !Contains.Substring("no new-code period for this branch").Using(StringComparison.Ordinal));
+    }
+
     [Test]
     public async Task GetComponentMeasuresAcceptsTwentyFiveMetricsAndRefusesTwentySix()
     {
@@ -1627,6 +1751,58 @@ public class ToolBehaviourTests
         // carry the other three — including uncovered_conditions, which only one of them has.
         Assert.That(result.MissingMetrics, Is.Empty);
         Assert.That(result.Note, Is.Null);
+
+        // The period is the response's, not a row's, so it is reported once beside the page.
+        Assert.That(result.NewCodePeriod, Is.Not.Null);
+        Assert.That(result.NewCodePeriod!.Mode, Is.EqualTo("previous_version"));
+        Assert.That(result.NewCodePeriod.Since, Is.EqualTo(new DateTimeOffset(2026, 3, 11, 23, 29, 28, TimeSpan.Zero)));
+        Assert.That(result.NewCodePeriod.Parameter, Is.EqualTo("0.18"));
+    }
+
+    /// <summary>
+    /// The subtree form of the branch with no period: <c>measures/component_tree</c> on
+    /// <c>quartznet_quartznet</c>'s main branch answers with no <c>periods</c> and no
+    /// <c>new_coverage</c> on any row (verified 2026-11-28, with <c>additionalFields=periods</c>).
+    /// </summary>
+    [Test]
+    public async Task ATreeOnABranchWithNoNewCodePeriodSaysWhyItsNewCodeMetricsAreMissing()
+    {
+        using var handler = Stub("measures-component-tree.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.ListComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            ["ncloc", "new_coverage"],
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.NewCodePeriod, Is.Null);
+        Assert.That(result.MissingMetrics, Is.EqualTo<string[]>(["new_coverage"]));
+        Assert.That(result.Note, Contains.Substring("no new-code period for this branch").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Ranking by a <c>new_*</c> metric on a branch with no period empties the page for a reason the
+    /// ranking note alone does not give, so both notes are kept, ranking first.
+    /// </summary>
+    [Test]
+    public async Task AnEmptyRankingByANewCodeMetricAlsoNamesTheMissingPeriod()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.ComponentTreeRankedToNothing);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.ListComponentMeasuresAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            ["new_coverage", "ncloc"],
+            sortByMetric: "new_coverage",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.MissingMetrics, Is.EqualTo<string[]>(["new_coverage"]));
+        Assert.That(result.Note!.StartsWith("No component under this scope has a value for new_coverage", StringComparison.Ordinal), Is.True);
+        Assert.That(result.Note, Contains.Substring("no new-code period for this branch").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2585,6 +2761,7 @@ public class ToolBehaviourTests
         Assert.That(result.Latest, Is.Not.Null);
         Assert.That(result.Latest!.Status, Is.EqualTo("SUCCESS"));
         Assert.That(result.Latest.PullRequest, Is.EqualTo("3756"));
+        Assert.That(result.Latest.AnalysisId, Is.EqualTo("32e8feae-4bb2-4488-b160-e25172bb7547"));
 
         // Cloud spells the finish time executedAt; the published example calls it finishedAt.
         Assert.That(result.Latest.FinishedAt, Is.Not.Null);

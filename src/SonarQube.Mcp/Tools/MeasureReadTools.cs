@@ -48,9 +48,9 @@ internal sealed class MeasureReadTools
         "Reads named metrics for one project, directory or file — coverage, duplication, lines of code, " +
         "ratings, issue counts. Two things to read carefully: missingMetrics lists what came back with no data " +
         "at all, and absent is NOT zero (a missing coverage means coverage is not measured, not that it is 0%); " +
-        "and newCodeValue is the value within the new-code period, which is where every new_* metric's number " +
-        "lives. Rating metrics are returned as their letter A-E, not as the 1.0-5.0 the API sends. Call " +
-        "listMetrics to find metric keys.")]
+        "and newCodeValue is the value within the new-code period (newCodePeriod on a branch; a pull request's " +
+        "new code is its diff), which is where every new_* metric's number lives. Rating metrics are returned " +
+        "as their letter A-E, not as the 1.0-5.0 the API sends. Call listMetrics to find metric keys.")]
     public static async Task<MeasuresResult> GetComponentMeasuresAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,

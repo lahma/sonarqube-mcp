@@ -141,6 +141,16 @@ code for a rule that documents its fix per framework.
 | `measures-component-quality-gate-error.json` | `GET api/measures/component?component=apache_creadur-rat&pullRequest=749&metricKeys=alert_status,quality_gate_details` | **A red gate, live**: `ERROR` with six conditions, three of them failing (`new_reliability_rating` 4, `new_security_rating` 5, `new_coverage` 35.3). Replaces `qualitygates-project-status-error.json`, retired with `qualitygates-project-status-none.json` when C14 moved the tool off that endpoint; its pull request 3267 no longer exists (404). |
 | `issues-search-rule-context.json` | `GET api/issues/search?componentKeys=jspwiki-builder&rules=javasecurity:S5131&ps=1&p=1&additionalFields=rules,ruleDescriptionContextKey` | **C15**: the issue carries `ruleDescriptionContextKey: "jsp"` only because `ruleDescriptionContextKey` is in `additionalFields`; without it no issue carries the field. 22 KB for one issue because a taint rule's `flows` are long. |
 
+## Live captures — 2026-11-28
+
+Anonymous, from `apache_creadur-rat` like the coverage captures, because `quartznet_quartznet`'s
+main branch has no new-code period to capture: its `measures/component` answers with no `periods`
+and no `new_*` measure at all (`measures-component.json` is that case).
+
+| Fixture | Request | Notes |
+|---|---|---|
+| `measures-component-new-code-period.json` | `GET api/measures/component?component=apache_creadur-rat&metricKeys=coverage,new_coverage,new_violations&additionalFields=periods` | **A branch's new-code period, C17**: the top-level `periods` is `[{index:1, mode:"previous_version", date:"2026-11-14T19:25:05+0000", parameter:"1.0.0-SNAPSHOT"}]`, with `mode` in lower case, beside `new_coverage` and `new_violations` values that live in each measure's own `periods`. A pull request's response has no top-level `periods` (`measures-component-periods.json`). |
+
 ## Corrections to the implementation design found while capturing
 
 These were found against the pre-implementation design document (since folded into `AGENTS.md`,

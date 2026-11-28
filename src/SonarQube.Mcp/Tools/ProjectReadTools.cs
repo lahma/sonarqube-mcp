@@ -185,7 +185,10 @@ internal sealed class ProjectReadTools
         "Lists the pull requests SonarQube has analysed for a project, with each one's quality gate status and " +
         "new-code issue counts. Each entry's `key` is the value to pass back as pullRequest on the other " +
         "tools. This is the tool to call when reviewing a pull request: its issues and measures are about new " +
-        "code only, which is what a gate judges. Not paginated - SonarQube returns every analysed pull request.")]
+        "code only, which is what a gate judges. commitSha is the commit an entry's analysis ran on - compare it " +
+        "with the checkout's git rev-parse HEAD - and analysisDate is when the scanner ran, not when its results " +
+        "became readable, which getAnalysisStatus says. Not paginated - SonarQube returns every analysed pull " +
+        "request.")]
     public static async Task<PullRequestListResult> ListPullRequestsAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
@@ -261,8 +264,9 @@ internal sealed class ProjectReadTools
         "SonarQube processes it afterwards, and until it finishes getQualityGateStatus, searchIssues and the " +
         "measure tools all answer from the previous analysis without saying so. This is also the only place a " +
         "failed analysis and its error message are visible; a failed analysis leaves stale numbers rather than " +
-        "bad ones. Unlike every other tool here the answer changes between identical calls, so re-read it " +
-        "rather than caching it.")]
+        "bad ones. A task names no commit - listPullRequests and listBranches report the one an analysis ran on - " +
+        "and a finished task's analysisId names the analysis it produced. Unlike every other tool here the " +
+        "answer changes between identical calls, so re-read it rather than caching it.")]
     public static async Task<AnalysisStatusResult> GetAnalysisStatusAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,

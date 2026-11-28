@@ -148,13 +148,19 @@ internal static class MeasureFormatting
         return rounded >= 1 && rounded <= RatingLetters.Length ? RatingLetters[rounded - 1] : value;
     }
 
+    /// <summary>Whether a metric key names a new-code metric, whose value lives in the new-code period.</summary>
+    internal static bool IsNewCode(string metric) => metric.StartsWith("new_", StringComparison.Ordinal);
+
     /// <summary>Whether a metric key names an A–E rating.</summary>
     internal static bool IsRating(string metric) =>
         metric.EndsWith(RatingSuffix, StringComparison.Ordinal) ||
         metric.Contains(ScaRatingInfix, StringComparison.Ordinal);
 
-    /// <summary>Finds the new-code period entry, which is the one with index 1.</summary>
-    private static MeasurePeriodDto? FirstNewCodePeriod(IReadOnlyList<MeasurePeriodDto>? periods)
+    /// <summary>
+    /// Finds the new-code period entry, which is the one with index 1 — on a measure, or among the
+    /// period definitions on a response envelope.
+    /// </summary>
+    internal static MeasurePeriodDto? FirstNewCodePeriod(IReadOnlyList<MeasurePeriodDto>? periods)
     {
         if (periods is null)
         {

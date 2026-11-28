@@ -159,8 +159,17 @@ internal sealed record PullRequestSummary
     /// <summary>New code smell count.</summary>
     public int? CodeSmells { get; init; }
 
-    /// <summary>When it was last analysed.</summary>
+    /// <summary>
+    /// When the scanner last ran. Its results can become readable later — getAnalysisStatus says
+    /// whether they have.
+    /// </summary>
     public DateTimeOffset? AnalysisDate { get; init; }
+
+    /// <summary>The commit that analysis ran on.</summary>
+    public string? CommitSha { get; init; }
+
+    /// <summary>That commit's message.</summary>
+    public string? CommitMessage { get; init; }
 
     /// <summary>The pull request's page in the SCM provider — the one link SonarQube itself supplies.</summary>
     public string? ScmUrl { get; init; }
@@ -255,6 +264,12 @@ internal sealed record AnalysisTask
 
     /// <summary>The pull request this task analysed, as the SCM number.</summary>
     public string? PullRequest { get; init; }
+
+    /// <summary>
+    /// The analysis this task produced; absent while it is queued. A task names no commit:
+    /// listPullRequests and listBranches report the commit an analysis ran on.
+    /// </summary>
+    public string? AnalysisId { get; init; }
 
     /// <summary>When the scanner uploaded the report.</summary>
     public DateTimeOffset? SubmittedAt { get; init; }

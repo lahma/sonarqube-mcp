@@ -1451,7 +1451,7 @@ public class SonarApiClientTests
             "hotspots-show.json" or "hotspots-show-with-comment.json" =>
                 JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.HotspotShowResponseDto),
             "measures-component.json" or "measures-component-periods.json"
-                or "measures-component-quality-gate-pr.json" or "measures-component-quality-gate-none.json"
+                or "measures-component-new-code-period.json" or "measures-component-quality-gate-pr.json" or "measures-component-quality-gate-none.json"
                 or "measures-component-quality-gate-error.json" =>
                 JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.MeasuresComponentResponseDto),
             "measures-component-tree.json" or "measures-component-tree-coverage-sorted.json" =>
@@ -1495,7 +1495,7 @@ public class SonarApiClientTests
             "issues-search-page.json", "issues-search-empty.json", "issues-search-single.json",
             "hotspots-search-page.json", "hotspots-show.json", "hotspots-show-with-comment.json",
             "measures-component.json", "measures-component-periods.json", "measures-component-tree.json",
-            "measures-search-history.json", "metrics-search.json",
+            "measures-component-new-code-period.json", "measures-search-history.json", "metrics-search.json",
             "measures-component-quality-gate-pr.json", "measures-component-quality-gate-none.json",
             "measures-component-quality-gate-error.json", "issues-search-rule-context.json",
             "components-search.json", "components-tree-leaves.json",

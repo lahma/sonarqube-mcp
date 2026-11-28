@@ -72,7 +72,7 @@ to audit — treat that as a hard constraint, not a preference.
 | D22 | **The MQR taxonomy is the only vocabulary at the tool boundary.** `issueStatuses` (`OPEN, CONFIRMED, FALSE_POSITIVE, ACCEPTED, FIXED`), `impactSeverities` (`INFO, LOW, MEDIUM, HIGH, BLOCKER`) and `impactSoftwareQualities` (`MAINTAINABILITY, RELIABILITY, SECURITY`). The legacy spellings a model reaches for — `MINOR`/`MAJOR`/`CRITICAL`, `BUG`/`CODE_SMELL`/`VULNERABILITY`, `REOPENED`/`RESOLVED`/`CLOSED` — are **rejected with the mapping in the message**, not silently translated. Translating would hide which vocabulary the caller is in; the API's own 400 lists the accepted values without saying which one means what was asked for. |
 | D23 | **Read-only mode is the absence of a registration.** `SONARQUBE_MCP_READ_ONLY` makes `McpServerSetup.ToolTypesFor` return three tool classes instead of four, so the five write tools never appear in `tools/list`. It is not a check inside a tool: a model must not be able to propose a call the server would then refuse. `SmokeTest`'s second leg is the end-to-end proof. |
 | D24 | **Writes are `application/x-www-form-urlencoded` `ByteArrayContent`**, built by `Http/FormBody.cs` — deliberately not `FormUrlEncodedContent`. `RetryHandler.IsResendable` recognises `ByteArrayContent`, which is exactly what makes a write replayable after a 429. SonarQube rejects a JSON body and ignores query parameters on these endpoints, so this is also the only encoding that works. |
-| D25 | **Measures are strings, absence is not zero, and ratings are letters.** Every measure value arrives as a string, including for `INT` and `PERCENT`; new-code numbers live in `periods[0].value` and never in `value`; a metric with no data is *silently omitted* from the response. `MeasureFormatting` therefore lifts `newCodeValue` out of the period, translates `*_rating` `"1.0"`–`"5.0"` to `A`–`E`, and diffs what was asked for against what came back into `missingMetrics`. A model reading an absent `coverage` as 0% instead of "not measured" draws the opposite conclusion from the truth. |
+| D25 | **Measures are strings, absence is not zero, and ratings are letters.** Every measure value arrives as a string, including for `INT` and `PERCENT`; new-code numbers live in `periods[0].value` and never in `value`; a metric with no data is *silently omitted* from the response. `MeasureFormatting` therefore lifts `newCodeValue` out of the period, translates `*_rating` `"1.0"`–`"5.0"` to `A`–`E`, and diffs what was asked for against what came back into `missingMetrics`. A model reading an absent `coverage` as 0% instead of "not measured" draws the opposite conclusion from the truth. What new code *is* comes from the response's own top-level `periods`, reported as `newCodePeriod` (`mode`, `since`, `parameter`), and only a branch has one (C17): a pull request's new code is its diff against its target branch, and a branch with no period has no `new_*` measure at all, so when a `new_*` metric is asked for the result's `note` says which of the two applies rather than leaving the absence to `missingMetrics`. |
 | D26 | **Rule and hotspot prose is HTML, converted by hand, and truncation is visible.** `getRule` reads `rules/search?rule_key=…&f=descriptionSections` (C1 — `rules/show` has no `f` on Cloud), and `HtmlToText` (~90 lines, no dependency) unescapes entities, fences `<pre><code>`, bullets `<li>`, breaks on `<p>`/`<h*>`/`<br>` and drops the rest. Sections are capped at `ToolDefaults.MaxRuleSectionChars` with a visible marker and a `truncated` flag on the result. Sections are returned in the order they were *asked for*, not the order the API listed them, and one key can appear more than once — a per-framework rule answers `how_to_fix` once per `context`, which is the only thing telling the copies apart. Each section carries the variant's `contextKey`, an issue carries the one that applies to it as `ruleContext` (C15), and `getRule`'s `context` argument keeps only that variant; a context the rule does not document filters nothing and the note names the ones it does. A response with no sections at all means the request went out without a credential (see *API gotchas*) and is reported as a `note`, not as an error. |
 
 | D27 | **A key filter is scoped, so a single-entity read has to name its project.** SonarQube Cloud only honours `issues/search`'s `issues=` filter inside the scope named by `componentKeys`; supply a key and `pullRequest` and nothing else and the scope argument is *silently* dropped, the search runs against the main branch, and the answer is `200` with `total: 0` (C13). `getIssue` therefore takes an optional `projectKey`, defaulted from `SONARQUBE_MCP_DEFAULT_PROJECT`, and sends it as `componentKeys` whenever one resolves — harmless unscoped, load-bearing scoped. `ToolDefaults.ResolveScopedProject` refuses a scoped lookup it cannot name a project for **before the request is sent**, because the alternative is reporting a real issue as missing. Main-branch reads with no project configured keep working, because those genuinely do. |
@@ -266,14 +266,24 @@ from the fixture manifest.
   `additionalFields` values, and without it no issue carries the key, framework-specific rule or
   not: 0 of 20 `javasecurity` issues in the `apache` organization did, against 16 of 20 with it
   (verified 2026-11-18). `searchIssues` and `getIssue` ask for it.
+- **C18 — `rules/search` deprecated a rule's own `severity` and `type` on 21 August 2026**, in
+  favour of `impacts` (its `webservices/list` changelog), together with the `severities`, `types`
+  and `active_severities` parameters, which this server never sends. `type` still arrives when `f`
+  does not ask for it; `getRule` reports `impacts` and neither legacy field, which are D22's
+  rejected vocabulary anyway.
 - **Security hotspots are deprecated** (16 June 2026: "replaced by security issues (software
-  quality) and vulnerabilities (type)"). SonarQube Cloud bulk-migrates them into issues tagged
-  `former-hotspot`, after which `hotspots/*` answers with nothing for that project, and drops the
-  endpoints 180 days later; statuses map TO_REVIEW to open, ACKNOWLEDGED to confirmed, FIXED to fixed
-  and SAFE to accepted. `searchHotspots` therefore notes an empty result rather than reporting "no
-  security findings", and the three hotspot tools are removed once a migrated project answers empty
-  (`quartznet_quartznet` still had five `TO_REVIEW` hotspots and no `former-hotspot` issue on
-  2026-11-18).
+  quality) and vulnerabilities (type)"). SonarQube Cloud migrates them into issues tagged
+  `former-hotspot`, mapping TO_REVIEW to open, ACKNOWLEDGED to confirmed, FIXED to fixed and SAFE to
+  accepted — and **one project can hold both forms at once**. On 2026-11-28 the `apache` organization
+  had 470 `former-hotspot` issues (288 open, 117 false positive, 55 fixed, 10 accepted) while the same
+  projects still answered `hotspots/search`: `apache_fineract` with 24 hotspots beside 36 migrated
+  issues, `apache_hop` with 7 beside 16; `quartznet_quartznet` still had five `TO_REVIEW` hotspots
+  and no `former-hotspot` issue. A security sweep therefore reads both forms, which the
+  `searchHotspots` description, `ServerInstructions` and the skill say, and an empty
+  `searchHotspots` result carries a note rather than reading as "no security findings". The
+  endpoints are dropped 180 days after `hotspots/*` starts answering with nothing — not before
+  13 December 2026, and probably later (Sonar Community, "Moving Security Hotspots to Security
+  Issues", PM replies of 3 April and 6 July 2026) — and the three hotspot tools stay until then.
 - **An issue reports its own scope**: `issues/search` puts `branch` or `pullRequest` on each issue of
   a non-main scope. `transitionIssue` re-reads an issue through that scope when `do_transition`'s
   response carries no transitions, because the key alone falls into C13.
@@ -308,6 +318,16 @@ from the fixture manifest.
   default is "worst first".
 - **New-code values live in `periods[].value`**, never in `value`. A tool that reads `value` reports
   the overall number as if it were the new-code number.
+- **C17 — what new code is comes only from `additionalFields=periods`, and only on a branch.**
+  `measures/component` and `measures/component_tree` put a top-level
+  `periods: [{index: 1, mode, date, parameter}]` beside the measures on a branch that has a period
+  (`apache_creadur-rat`: `previous_version` from 2026-11-14, parameter `1.0.0-SNAPSHOT`; `mode` is
+  lower case on the wire). A pull request's response carries none, because its new code is its diff
+  against the target branch, and `quartznet_quartznet`'s main branch carries none **and no `new_*`
+  measure at all**. Nothing else on Cloud says how new code is defined: `new_code_periods/show` and
+  `new_code_periods/list` answer `404 Unknown url`, and `settings/values?keys=sonar.leak.period`
+  answers `{"settings":[]}` anonymously, with or without `component` (all verified 2026-11-28). Do
+  not probe them again.
 - **Measure values are always strings**, including for `INT` and `PERCENT`, and `*_rating` `"1.0"`
   means **A**.
 - **`p * ps > 10000` is a 400 and `ps > 500` is a 400.** Both are enforced client-side (D18); the
@@ -666,12 +686,13 @@ where a capture's URL and date live). Because `JsonSerializerIsReflectionEnabled
 set in the test csproj as well (D7), a type missing from a `JsonSerializerContext` fails under
 `dotnet test` rather than only after an AOT publish.
 
-Almost every fixture comes from `quartznet_quartznet`. **Five do not**, and the reason is worth
+Almost every fixture comes from `quartznet_quartznet`. **Six do not**, and the reason is worth
 knowing before anyone tidies them: that project publishes no coverage report, so no request against
 it can produce a `lineHits`, a `conditions` or a coverage-ranked component tree, and it has no
-failing pull request left and no Java code for a rule that documents its fix per framework. The three
-coverage-bearing shapes and the red quality gate were captured anonymously from the public
-`apache_creadur-rat` instead, and the rule-context issue from `jspwiki-builder`. They are response
+failing pull request left, no new-code period on its main branch and no Java code for a rule that
+documents its fix per framework. The three coverage-bearing shapes, the red quality gate and a
+branch's new-code period were captured anonymously from the public `apache_creadur-rat` instead, and
+the rule-context issue from `jspwiki-builder`. They are response
 bodies, so the foreign project key inside them is data and nothing in the code notices.
 
 Some rules are too easy to break silently to be left to review, so tests enforce them by reflection

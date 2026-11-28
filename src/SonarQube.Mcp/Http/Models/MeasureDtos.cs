@@ -21,7 +21,10 @@ internal sealed record MeasuresComponentResponseDto
     [JsonPropertyName("metrics")]
     public IReadOnlyList<MetricDto>? Metrics { get; init; }
 
-    /// <summary>New-code period definitions. Present only with <c>additionalFields=periods</c>.</summary>
+    /// <summary>
+    /// New-code period definitions. Present only with <c>additionalFields=periods</c>, and only on a
+    /// branch that has a period: a pull request's response never carries one.
+    /// </summary>
     [JsonPropertyName("periods")]
     public IReadOnlyList<MeasurePeriodDto>? Periods { get; init; }
 }
@@ -92,7 +95,7 @@ internal sealed record MeasurePeriodDto
     [JsonPropertyName("bestValue")]
     public bool? BestValue { get; init; }
 
-    /// <summary>How the new-code period is defined, for example <c>PREVIOUS_VERSION</c>.</summary>
+    /// <summary>How the new-code period is defined, for example <c>previous_version</c> (lower case on the wire).</summary>
     [JsonPropertyName("mode")]
     public string? Mode { get; init; }
 
@@ -126,7 +129,7 @@ internal sealed record MeasuresComponentTreeResponseDto : PagedEnvelopeDto
     [JsonPropertyName("metrics")]
     public IReadOnlyList<MetricDto>? Metrics { get; init; }
 
-    /// <summary>New-code period definitions. Present only with <c>additionalFields=periods</c>.</summary>
+    /// <summary>New-code period definitions, as on <see cref="MeasuresComponentResponseDto.Periods"/>.</summary>
     [JsonPropertyName("periods")]
     public IReadOnlyList<MeasurePeriodDto>? Periods { get; init; }
 }

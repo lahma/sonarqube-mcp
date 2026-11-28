@@ -263,6 +263,21 @@ public class ToolSchemaTests
         Assert.That(properties.TryGetProperty("hasMore", out _), Is.False);
     }
 
+    /// <summary>
+    /// <c>rules/search</c> deprecated a rule's own <c>severity</c> and <c>type</c> on 21 August 2026 in
+    /// favour of <c>impacts</c>, and both are the legacy vocabulary the tool boundary keeps out (D22).
+    /// The endpoint still sends <c>type</c> unasked, so it is the result that has to leave it out.
+    /// </summary>
+    [Test]
+    public void GetRuleReportsImpactsAndNotTheDeprecatedSeverityOrType()
+    {
+        var properties = OutputProperties("getRule");
+
+        Assert.That(properties.TryGetProperty("impacts", out _), Is.True);
+        Assert.That(properties.TryGetProperty("severity", out _), Is.False);
+        Assert.That(properties.TryGetProperty("type", out _), Is.False);
+    }
+
     private static JsonElement OutputProperties(string name)
     {
         var outputSchema = ToolTestHost.Find(name).ProtocolTool.OutputSchema;

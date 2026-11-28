@@ -59,14 +59,6 @@ internal sealed record RuleDto
     [JsonPropertyName("langName")]
     public string? LangName { get; init; }
 
-    /// <summary>Legacy type: <c>CODE_SMELL</c>, <c>BUG</c>, <c>VULNERABILITY</c>, <c>SECURITY_HOTSPOT</c>.</summary>
-    [JsonPropertyName("type")]
-    public string? Type { get; init; }
-
-    /// <summary>Legacy severity.</summary>
-    [JsonPropertyName("severity")]
-    public string? Severity { get; init; }
-
     /// <summary><c>READY</c>, <c>BETA</c>, <c>DEPRECATED</c> or <c>REMOVED</c>.</summary>
     [JsonPropertyName("status")]
     public string? Status { get; init; }
@@ -79,7 +71,11 @@ internal sealed record RuleDto
     [JsonPropertyName("cleanCodeAttributeCategory")]
     public string? CleanCodeAttributeCategory { get; init; }
 
-    /// <summary>The modern severity vocabulary.</summary>
+    /// <summary>
+    /// The modern severity vocabulary. The rule's own <c>severity</c> and <c>type</c> were deprecated
+    /// for it on 21 August 2026 and are not read: <c>type</c> still arrives when <c>f</c> does not ask
+    /// for it, <c>severity</c> does not.
+    /// </summary>
     [JsonPropertyName("impacts")]
     public IReadOnlyList<ImpactDto>? Impacts { get; init; }
 
