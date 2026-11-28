@@ -190,6 +190,33 @@ internal static class ToolErrors
             $"smaller pageSize, fewer metricKeys, a narrower component or search), or raise " +
             $"SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS (5-600) in the environment this server is launched with.");
 
+    /// <summary>
+    /// A request that never got an answer because the network failed it (see
+    /// <see cref="FollowUpFailure.IsNetworkFailure"/>). Nothing was wrong with the request and nothing in
+    /// this server failed, so the message names the host — never a secret, it is allowlisted (D14) —
+    /// quotes what the transport said, and points at the two settings outside this server that decide
+    /// the route: the proxy variables.
+    /// </summary>
+    private static string Unreachable(Exception exception)
+    {
+        var host = _options.BaseUrl.Host;
+        var said = exception.Message.Trim();
+
+        // A TLS failure's own message is "see inner exception"; the inner one says what was wrong.
+        if (exception.InnerException is { Message: { Length: > 0 } inner }
+            && !said.Contains(inner.Trim(), StringComparison.Ordinal))
+        {
+            said += " " + inner.Trim();
+        }
+
+        return $"SonarQube Cloud could not be reached at {host}: {said}\n" +
+               $"No answer arrived, and a failed connection is already retried, so this is the network between this " +
+               $"server and {host} - name resolution, a refused or reset connection, TLS, or a proxy - not an answer " +
+               "from SonarQube, and nothing in the request needs changing. Calling again later may work. If it keeps " +
+               $"failing, check that this machine reaches {host}: requests go through the proxy HTTPS_PROXY names, " +
+               "with NO_PROXY exempting hosts, as the environment this server is launched with sets them.";
+    }
+
     /// <summary>Maps one exception to the error the caller sees.</summary>
     internal static McpException ToMcpException(Exception exception, ToolCallContext context)
     {
@@ -206,6 +233,10 @@ internal static class ToolErrors
             // component-key guard, or a client-side paging limit. It is the caller's mistake, so it
             // reads like the other argument errors instead of like a bug.
             ArgumentException argument => new McpException(InvalidArgument(argument), argument),
+
+            // The network failed the request after the retries. Not a bug in this server, so it reads
+            // like the timeout - what happened and when to call again - rather than as "Unexpected".
+            _ when FollowUpFailure.IsNetworkFailure(exception) => new McpException(Unreachable(exception), exception),
 
             _ => Unexpected(exception, context),
         };

@@ -557,6 +557,12 @@ honours `Retry-After`; a 429 that reaches you survived that. Wait about a minute
 rate: a smaller `pageSize`, fewer `metricKeys` per call, and a narrower `searchIssues` filter
 instead of paging through everything.
 
+**"SonarQube Cloud could not be reached".** No answer arrived at all: the host did not resolve, the
+connection was refused or reset, TLS failed, or a proxy stood in the way. The message names the host
+and quotes what the transport said. The client has already retried, so try again later; if it keeps
+failing, check that the machine running the server reaches that host, and the `HTTPS_PROXY` and
+`NO_PROXY` the server is launched with (see [Environment variables](#environment-variables)).
+
 **A measure you asked for is not in the result.** It is in `missingMetrics`. SonarQube silently omits
 a metric it has no data for, so absent means *not measured* — never zero. Check the key against
 `listMetrics`: a key that does not exist produces exactly the same silence.

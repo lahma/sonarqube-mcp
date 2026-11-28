@@ -47,10 +47,20 @@ internal static class FollowUpFailure
             _ when cancellationToken.IsCancellationRequested => false,
             SonarApiException api => (int) api.StatusCode >= 500
                 || api.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests,
-            HttpRequestException or IOException => true,
-            _ => false,
+            _ => IsNetworkFailure(exception),
         };
     }
+
+    /// <summary>
+    /// Whether the request failed in the network between this server and SonarQube rather than with
+    /// an answer: a host that did not resolve, a connection refused or reset, TLS, a proxy. Both types
+    /// are what <see cref="RetryHandler"/> retries, so one that reaches a caller outlasted the retries
+    /// — or broke while an answer's body was being read, which nothing retries. The one rule
+    /// <see cref="IsTransient"/> and <see cref="ToolErrors"/>' message for it apply.
+    /// </summary>
+    /// <param name="exception">What the request threw.</param>
+    internal static bool IsNetworkFailure(Exception exception) =>
+        exception is HttpRequestException or IOException;
 
     /// <summary>
     /// Whether an extra the caller gets beside the answer may be given up: any transient failure, and

@@ -497,6 +497,135 @@ public sealed class ToolErrorMappingTests : IDisposable
         Assert.That(handler.Requests, Has.Exactly(1).Items);
     }
 
+    // ---------------------------------------------------------------------------------------
+    // The network — no answer at all
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A failure in the network between this server and SonarQube Cloud - a host that does not
+    /// resolve, a connection reset, TLS - survived <c>RetryHandler</c>'s retries. It is not a bug in
+    /// this server, so it is not reported as "Unexpected error": the message names the host, what the
+    /// transport said, the proxy variables, and that a later call may work.
+    /// </summary>
+    [TestCase("name resolution")]
+    [TestCase("connection reset")]
+    [TestCase("tls")]
+    public async Task ATransportFailureSaysSonarQubeCouldNotBeReachedRatherThanUnexpectedError(string failure)
+    {
+        var (thrown, said) = Unreachable(failure);
+
+        using var handler = new StubHttpMessageHandler { Fallback = _ => throw thrown };
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            ProjectReadTools.ListProjectsAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception!.Message, Does.StartWith("SonarQube Cloud could not be reached at sonarcloud.io").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring(said).Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("HTTPS_PROXY").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("NO_PROXY").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("Calling again later may work").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring("Unexpected error").Using(StringComparison.Ordinal));
+        Assert.That(exception.InnerException, Is.SameAs(thrown));
+
+        // The transport failure was retried before it reached the funnel.
+        Assert.That(handler.Requests, Has.Count.EqualTo(RetryHandler.MaxAttempts));
+    }
+
+    /// <summary>The host named is the configured one, which is never a secret: it is allowlisted (D14).</summary>
+    [Test]
+    public async Task TheUnreachableHostIsTheConfiguredOne()
+    {
+        var options = SonarQubeMcpOptions.FromEnvironment(static name => name switch
+        {
+            "SONARQUBE_URL" => "https://sonarqube.us",
+            "SONARQUBE_TOKEN" => "test-token",
+            "SONARQUBE_ORG" => ToolTestHost.Organization,
+            _ => null,
+        });
+
+        try
+        {
+            ToolErrors.UseOptions(options);
+
+            using var handler = new StubHttpMessageHandler
+            {
+                Fallback = _ => throw new HttpRequestException("No such host is known. (sonarqube.us:443)"),
+            };
+            using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+            var exception = await Assert.ThrowsAsync<McpException>(() =>
+                ProjectReadTools.ListProjectsAsync(
+                    client,
+                    options,
+                    cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+            Assert.That(exception!.Message, Does.StartWith("SonarQube Cloud could not be reached at sonarqube.us").Using(StringComparison.Ordinal));
+        }
+        finally
+        {
+            ResetFunnel();
+        }
+    }
+
+    /// <summary>
+    /// Over the protocol, through the production registration: the model receives the message as a
+    /// tool error (<c>isError</c>), the result it can read and retry on, not a protocol error.
+    /// </summary>
+    [Test]
+    public async Task AnUnreachableSonarQubeReachesTheModelAsAToolError()
+    {
+        using var handler = new StubHttpMessageHandler
+        {
+            Fallback = _ => throw new HttpRequestException(
+                HttpRequestError.NameResolutionError, "No such host is known. (sonarcloud.io:443)"),
+        };
+
+        try
+        {
+            await using var session = await InMemorySession.StartAsync(
+                ToolTestHost.CreateOptions(logLevel: "Warning"),
+                TestContext.CurrentContext.CancellationToken,
+                transport: handler,
+                retryClock: new ManualTimeProvider());
+
+            var result = await session.Client.CallToolAsync(
+                "listProjects", cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+            var text = string.Concat(result.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().Select(block => block.Text));
+
+            Assert.That(result.IsError, Is.True);
+            Assert.That(text, Contains.Substring("SonarQube Cloud could not be reached at sonarcloud.io").Using(StringComparison.Ordinal));
+            Assert.That(text, !Contains.Substring("Unexpected error").Using(StringComparison.Ordinal));
+        }
+        finally
+        {
+            ResetFunnel();
+        }
+    }
+
+    /// <summary>What the transport throws for a <paramref name="failure"/>, and the words the message must carry from it.</summary>
+    private static (Exception Thrown, string Said) Unreachable(string failure) => failure switch
+    {
+        "name resolution" => (
+            new HttpRequestException(HttpRequestError.NameResolutionError, "No such host is known. (sonarcloud.io:443)"),
+            "No such host is known. (sonarcloud.io:443)"),
+        "connection reset" => (
+            new IOException("Unable to read data from the transport connection: An existing connection was forcibly closed by the remote host."),
+            "An existing connection was forcibly closed by the remote host."),
+        "tls" => (
+            new HttpRequestException(
+                HttpRequestError.SecureConnectionError,
+                "The SSL connection could not be established, see inner exception.",
+                new System.Security.Authentication.AuthenticationException(
+                    "The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot")),
+            "The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot"),
+        _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null),
+    };
+
     /// <summary>
     /// Nothing follows a redirect — the transport would strip the Authorization header — so a 3xx is
     /// an error that names the <c>Location</c>, which is the only place that header survives.
