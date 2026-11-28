@@ -172,7 +172,6 @@ internal static class ResultMapper
                 CodeSmells = pullRequest.Status?.CodeSmells,
                 AnalysisDate = pullRequest.AnalysisDate,
                 CommitSha = pullRequest.Commit?.Sha,
-                CommitMessage = pullRequest.Commit?.Message,
                 ScmUrl = pullRequest.Url,
                 Url = ComponentKeys.ProjectUrl(baseUrl, project, new AnalysisScope(null, pullRequest.Key)),
             });

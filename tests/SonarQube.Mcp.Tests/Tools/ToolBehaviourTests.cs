@@ -376,9 +376,6 @@ public class ToolBehaviourTests
                 "099f79bb92971bf88a1ab98d65af55ce068b297e",
                 "9c7229d73b0f2abb84a7d9c6c8d1fa733ef7cce8",
             ]));
-        Assert.That(
-            result.PullRequests[0].CommitMessage,
-            Is.EqualTo("TriggerUtils becomes TriggerFireTimes, with shorter Compute methods"));
     }
 
     /// <summary>

@@ -168,9 +168,6 @@ internal sealed record PullRequestSummary
     /// <summary>The commit that analysis ran on.</summary>
     public string? CommitSha { get; init; }
 
-    /// <summary>That commit's message.</summary>
-    public string? CommitMessage { get; init; }
-
     /// <summary>The pull request's page in the SCM provider — the one link SonarQube itself supplies.</summary>
     public string? ScmUrl { get; init; }
 
