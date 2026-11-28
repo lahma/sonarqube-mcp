@@ -50,7 +50,7 @@ public sealed class FollowUpFailureTests
         Assert.That(FollowUpFailure.Describe(failure), Is.EqualTo("SonarQube Cloud's answer could not be read"));
     }
 
-    /// <summary>The shape <c>HttpClient</c> throws when <c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c> runs out (C20).</summary>
+    /// <summary>The shape a request throws when <c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c> runs out (C20).</summary>
     [Test]
     public void ARequestTimeoutIsTransient()
     {
@@ -152,7 +152,7 @@ public enum ReadFailure
     /// <summary>429 with no <c>Retry-After</c>, after <c>RetryHandler</c>'s retries.</summary>
     RateLimited,
 
-    /// <summary><c>HttpClient.Timeout</c> ran out (C20).</summary>
+    /// <summary><c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c> ran out (C20).</summary>
     TimedOut,
 
     /// <summary>The host could not be reached, after <c>RetryHandler</c>'s retries.</summary>
