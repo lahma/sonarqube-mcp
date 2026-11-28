@@ -1033,6 +1033,19 @@ Three things about the exchange are worth not rediscovering:
   plain workflow-level `env:` value, not a secret: a secret would be masked out of exactly the error
   message that names it. Getting it wrong is the most common 401.
 
+**A package counts as pushed only when nuget.org says so.** `--skip-duplicate` is what makes
+re-running a half-finished push safe, and it skips every `409`. nuget.org answers `409` both for a
+version it already has and for an id under another owner's reserved prefix, which it never takes
+(D17). `dotnet nuget push` exits 0 for both and writes the same "already exists" line, dropping the
+reason phrase that tells them apart (reproduced on 2026-11-28 against a local server answering
+`409 The package ID is reserved.`). So `Publish` pushes one package at a time and reads that push's
+last status line, `  Created https://www.nuget.org/api/v2/package/ 355ms`, whose first word is an
+`HttpStatusCode` name and never localized. `Created` or `Accepted`, the two answers the push protocol
+calls a success, counts as pushed. Any other answer is held to nuget.org's flat container listing the
+version: `Publish` waits while nuget.org validates it, as `PublishMcpRegistry` waits for the README,
+and fails if it never appears, before the pointer goes out. So the summary is the proof of a push:
+`Pushed: 7` for a release, and a re-run also names what was `Already on nuget.org`.
+
 Setting up the policy on nuget.org is manual and must exist **before** the first tag: Trusted
 Publishing → policy owner `lahma`, Repository Owner `lahma`, Repository `sonarqube-mcp`, Workflow
 File `publish.yml` (filename only, **not** `release.yml` and not the `.github/workflows/` path),
