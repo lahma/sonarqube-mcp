@@ -36,7 +36,6 @@ namespace SonarQube.Mcp.Cli;
 /// </remarks>
 internal static class StatusCommand
 {
-    /// <summary>Runs against the real environment and the real API.</summary>
     /// <summary>
     /// Says whether a token is configured and <b>which variable supplied it</b> — never any part of
     /// the value itself.
@@ -50,6 +49,7 @@ internal static class StatusCommand
     private static string DescribeToken(SonarQubeMcpOptions options) =>
         options.TokenVariable is { } variable ? "set, from " + variable : "not set";
 
+    /// <summary>Runs against the real environment and the real API.</summary>
     internal static Task<int> RunAsync(SonarQubeMcpOptions options, CancellationToken cancellationToken = default) =>
         RunAsync(options, Console.Out, client: null, cancellationToken);
 

@@ -127,8 +127,8 @@ internal sealed record SonarQubeMcpOptions
     internal string? DefaultProject { get; init; }
 
     /// <summary>
-    /// <c>SONARQUBE_MCP_READ_ONLY</c> — when true the write-tool class is never registered, so the
-    /// four write tools do not appear in <c>tools/list</c> at all.
+    /// <c>SONARQUBE_MCP_READ_ONLY</c> — when true the write-tool class is never registered, so no
+    /// write tool appears in <c>tools/list</c> at all.
     /// </summary>
     internal bool ReadOnly { get; init; }
 
