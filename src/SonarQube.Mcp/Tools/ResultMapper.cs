@@ -915,7 +915,7 @@ internal static class ResultMapper
         return new FileCoverageResult
         {
             Component = component,
-            Path = ComponentKeys.PathFor(component, ComponentKeys.NoComponents),
+            Path = ComponentKeys.PathIn(component, project),
             From = from,
             To = to,
             UncoveredLines = uncovered,

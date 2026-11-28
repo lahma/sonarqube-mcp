@@ -76,6 +76,16 @@ public class ToolBehaviourTests
     private const string HeaderCoverageFile =
         "apache-rat-core/src/main/java/org/apache/rat/ReportConfiguration.java";
 
+    /// <summary>
+    /// A Maven-style <c>group:artifact</c> project key, whose own colon is not where a component
+    /// key's path starts. A real SonarQube Cloud project in the <c>apache</c> organization
+    /// (<c>components/search</c>, 2026-11-28).
+    /// </summary>
+    private const string MavenProject = "org.apache.jackrabbit:jackrabbit-oak";
+
+    /// <summary>A file of <see cref="MavenProject"/>, by its project-relative path.</summary>
+    private const string MavenFile = "oak-core/src/main/java/org/apache/jackrabbit/oak/Oak.java";
+
     private static readonly string[] Ncloc = ["ncloc"];
     private static readonly string[] NclocAndRating = ["ncloc", "sqale_rating", "new_coverage"];
 
@@ -1339,6 +1349,50 @@ public class ToolBehaviourTests
         Assert.That(Names(handler), Does.Not.Contain("files"));
     }
 
+    /// <summary>
+    /// C12 with a project key that has a colon of its own: the path is what follows the whole
+    /// project key, not what follows the first colon, which here would send
+    /// <c>jackrabbit-oak:oak-core/…</c> and match nothing, silently.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    [TestCase("oak-core\\src\\main\\java\\org\\apache\\jackrabbit\\oak\\Oak.java")]
+    public async Task AProjectKeyWithAColonIsStrippedWholeFromTheFileFilter(string component)
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: component,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "projectKey"), Is.EqualTo(MavenProject));
+        Assert.That(Query(handler, "files"), Is.EqualTo(MavenFile));
+    }
+
+    /// <summary>
+    /// A <c>group:artifact</c> project key is the whole project too, so it is no file filter either —
+    /// cut at its first colon, it would be sent as the file <c>jackrabbit-oak</c>.
+    /// </summary>
+    [Test]
+    public async Task AProjectKeyWithAColonIsNeverSentAsAFileFilter()
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Names(handler), Does.Not.Contain("files"));
+    }
+
     [Test]
     public async Task HotspotSearchReportsTheAssigneeAsTheUuidItActuallyIs()
     {
@@ -2368,6 +2422,32 @@ public class ToolBehaviourTests
         Assert.That(
             result.Note,
             Contains.Substring("no line in this range is uncovered or partially covered").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The path a coverage result reports is the component key less its whole project key: cut at
+    /// the first colon, a <c>group:artifact</c> project's file came back as
+    /// <c>jackrabbit-oak:oak-core/…</c>.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    public async Task FileCoverageReportsThePathPastAProjectKeyWithAColon(string component)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.SourceLinesWithCoverage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            component,
+            projectKey: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "key"), Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Component, Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Path, Is.EqualTo(MavenFile));
     }
 
     /// <summary>
