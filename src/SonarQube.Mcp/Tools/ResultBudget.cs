@@ -45,16 +45,16 @@ internal static class ResultBudget
 
     /// <summary>
     /// listComponentMeasures at 100 components and 15 metrics: the largest row was 620 characters (a
-    /// Java path, measured twice in the row), and 100 of them made 54,498.
+    /// Java path, measured twice in the row), and 100 of them made 54,607.
     /// </summary>
     internal const int ListComponentMeasures = (100 * 950) + Envelope;
 
     /// <summary>
     /// listPullRequests has no paging: SonarQube lists every pull request it still keeps, so the size
     /// follows the project's activity. The bound holds 150 rows, about twice the 78 quartznet kept on
-    /// 2026-11-28, whose largest row was 506 characters.
+    /// 2026-11-28, whose largest row was 561 characters.
     /// </summary>
-    internal const int ListPullRequests = (150 * 800) + Envelope;
+    internal const int ListPullRequests = (150 * 850) + Envelope;
 
     /// <summary>
     /// getFileCoverage over the 2,000-line window with <c>onlyUncovered=false</c>, at its largest:

@@ -96,10 +96,11 @@ internal sealed record MeasuresResult
 /// <remarks>
 /// <para>
 /// The measures are two maps from metric key to value rather than a list of
-/// <see cref="MeasureValue"/>, because a page multiplies them: a hundred rows of fifteen metrics
-/// spelled <c>{"metric":…,"value":…,"bestValue":…}</c> each were 45% of the result (D35). The D25
-/// rules hold all the same — values are SonarQube's strings with ratings as letters, a new-code value
-/// is never reported as an overall one, and an absent metric is absent, never zero.
+/// <see cref="MeasureValue"/>, because a page multiplies them: on a hundred rows of fifteen metrics,
+/// the maps make the page 45% smaller than one <c>{"metric":…,"value":…,"bestValue":…}</c> per measure
+/// did (D35). The D25 rules hold all the same — values are SonarQube's strings with ratings as
+/// letters, a new-code value is never reported as an overall one, and an absent metric is absent,
+/// never zero.
 /// </para>
 /// <para>
 /// No file name and no link, unlike getComponentMeasures' one component: the name is the path's last

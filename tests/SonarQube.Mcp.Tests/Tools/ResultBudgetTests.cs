@@ -31,7 +31,7 @@ public class ResultBudgetTests
     {
         ["searchIssues"] = 126_000,
         ["listComponentMeasures"] = 96_000,
-        ["listPullRequests"] = 121_000,
+        ["listPullRequests"] = 128_500,
         ["getFileCoverage"] = 165_000,
     };
 
@@ -43,38 +43,23 @@ public class ResultBudgetTests
         "new_coverage", "new_line_coverage", "new_uncovered_lines", "new_lines_to_cover", "new_violations",
     ];
 
-    private static IEnumerable<string> ToolNames => ToolTestHost.Tools.Select(tool => tool.ProtocolTool.Name);
-
     /// <summary>
-    /// What each tool declares, and that a declaration is worth making: above the default, and under
-    /// the 500,000 Claude Code caps it at.
+    /// <c>tools/list</c>, which is where Claude Code reads a declaration, carries exactly the frozen
+    /// table: the four bounds and no other tool's. Each is worth declaring — above the default — and
+    /// under the 500,000 Claude Code caps it at.
     /// </summary>
-    [TestCaseSource(nameof(ToolNames))]
-    public void EachToolDeclaresItsBoundOrNone(string name)
-    {
-        var meta = ToolTestHost.Find(name).ProtocolTool.Meta;
-
-        if (Declared.TryGetValue(name, out var bound))
-        {
-            Assert.That(meta?[ResultBudget.MaxResultSizeChars]?.GetValue<int>(), Is.EqualTo(bound));
-            Assert.That(bound, Is.GreaterThan(ResultBudget.InlineLimit).And.LessThan(500_000));
-        }
-        else
-        {
-            Assert.That(meta?.ContainsKey(ResultBudget.MaxResultSizeChars) ?? false, Is.False);
-        }
-    }
-
-    /// <summary>The declaration reaches the client in <c>tools/list</c>, which is where Claude Code reads it.</summary>
     [Test]
-    public async Task ToolsListPublishesTheDeclaredBounds()
+    public async Task ToolsListPublishesTheDeclaredBoundsAndNoOthers()
     {
         var cancellationToken = TestContext.CurrentContext.CancellationToken;
 
         await using var session = await InMemorySession.StartAsync(
             ToolTestHost.CreateOptions(logLevel: "Warning"), cancellationToken);
 
-        Assert.That(await PublishedBoundsAsync(session, cancellationToken), Is.EquivalentTo(Declared));
+        var published = await PublishedBoundsAsync(session, cancellationToken);
+
+        Assert.That(published, Is.EquivalentTo(Declared));
+        Assert.That(published.Values, Has.All.GreaterThan(ResultBudget.InlineLimit).And.LessThan(500_000));
     }
 
     // ------------------------------------------------------------------ results at the ceiling
