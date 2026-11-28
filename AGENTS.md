@@ -27,11 +27,15 @@ to audit — treat that as a hard constraint, not a preference.
    complete. If a package looks necessary, add a row to *Package budget changes* with the date, the
    package, and why nothing already present can do the job — before referencing it.
 3. **Never hand-edit `.github/workflows/build.yml` or `.github/workflows/publish.yml`.** Both are
-   generated from the two `[GitHubActions]` attributes in `build/Build.CI.GitHubActions.cs` and
-   regenerating overwrites edits. Change the attribute and re-run the build (any run regenerates;
-   `dotnet fallout --generate-configuration GitHubActions_publish --host GitHubActions` does just
-   the one). A run whose generated output differs *aborts* with `Configuration files for
-   GitHubActions (…) have changed` — run it again and commit the regenerated YAML.
+   generated from the two `[LfGitHubActions]` attributes in `build/Build.CI.GitHubActions.cs` and
+   regenerating overwrites edits. Change the attribute and re-run the build (any local run
+   regenerates; `dotnet fallout --generate-configuration GitHubActions_publish --host GitHubActions`
+   does just the one). A local run whose generated output differs warns `Configuration files for
+   GitHubActions (…) have changed` — commit the regenerated YAML. A local Windows build writes the
+   generated files byte-identical to the LF checkout: `LfGitHubActionsAttribute` is Fallout's
+   `GitHubActionsAttribute` with an LF writer, and `Build.OnBuildCreated` rewrites the
+   `.fallout/build.schema.json` Fallout has just written with CRLF. Both go once Fallout writes `\n`
+   itself, in `ConfigurationAttributeBase.CreateStream` and `SchemaUtility`.
    (`.github/workflows/release.yml` is hand-written by design — the generator has no matrix
    support — and *is* edited directly.)
 4. **No `Console.Write*` outside `src/SonarQube.Mcp/Cli/`.** In server mode stdout *is* the MCP
@@ -720,8 +724,8 @@ src/SonarQube.Mcp/          One production project (D1); AssemblyName sonarqube-
   Tools/Models/             Result records and SonarToolJsonContext (camelCase)
 tests/SonarQube.Mcp.Tests/  The single test project; internals visible via InternalsVisibleTo
 build/                      The Fallout orchestrator (Build.cs, Build.Publish.cs,
-                            Build.CI.GitHubActions.cs, GlibcRequirements.cs,
-                            ReleaseNotesParser.cs, SemVersion.cs) —
+                            Build.CI.GitHubActions.cs, LfGitHubActionsAttribute.cs,
+                            GlibcRequirements.cs, ReleaseNotesParser.cs, SemVersion.cs) —
                             `build/` is a resolver convention, and `.gitignore` must never
                             untrack it
 ```
@@ -940,7 +944,7 @@ entries as `- ` bullets with wrapped continuation lines and this keeps working.
 
 ### The NuGet leg
 
-`.github/workflows/publish.yml` is **generated** from the second `[GitHubActions]` attribute in
+`.github/workflows/publish.yml` is **generated** from the second `[LfGitHubActions]` attribute in
 `build/Build.CI.GitHubActions.cs` (hard rule 3 — never hand-edit it). One Ubuntu job runs
 `dotnet fallout Compile Test Pack Publish PublishMcpRegistry` with
 `permissions: { contents: read, actions: read, id-token: write }`, the `GITHUB_TOKEN` (which
