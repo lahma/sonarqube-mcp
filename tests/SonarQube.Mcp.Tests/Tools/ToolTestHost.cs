@@ -92,7 +92,8 @@ internal static class ToolTestHost
         int? defaultPageSize = null,
         int? maxSourceLines = null,
         bool readOnly = false,
-        string? logLevel = null) =>
+        string? logLevel = null,
+        bool serveSkills = true) =>
         SonarQubeMcpOptions.FromEnvironment(name => name switch
         {
             "SONARQUBE_TOKEN" => token,
@@ -103,6 +104,7 @@ internal static class ToolTestHost
             "SONARQUBE_MCP_DEFAULT_PAGE_SIZE" => Text(defaultPageSize),
             "SONARQUBE_MCP_MAX_SOURCE_LINES" => Text(maxSourceLines),
             "SONARQUBE_MCP_LOG_LEVEL" => logLevel,
+            "SONARQUBE_MCP_SKILLS" => serveSkills ? null : "off",
             _ => null,
         });
 

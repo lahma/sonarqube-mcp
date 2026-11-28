@@ -1,15 +1,9 @@
-using System.IO.Pipelines;
 using System.Text.Json;
 
-using Microsoft.Extensions.DependencyInjection;
-
-using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using ModelContextProtocol.Server;
 
 using NUnit.Framework;
 
-using SonarQube.Mcp.Configuration;
 using SonarQube.Mcp.Tools;
 
 namespace SonarQube.Mcp.Tests.Tools;
@@ -103,7 +97,7 @@ public class ToolArgumentNamesTests
     [Test]
     public async Task OverTheProtocolAMisCasedArgumentIsAToolErrorNamingTheRightSpelling()
     {
-        await using var session = await InMemorySession.StartAsync(TestContext.CurrentContext.CancellationToken);
+        await using var session = await StartSessionAsync();
 
         var result = await session.Client.CallToolAsync(
             new CallToolRequestParams { Name = "getRule", Arguments = Arguments(("RuleKey", "csharpsquid:S2259")) },
@@ -120,7 +114,7 @@ public class ToolArgumentNamesTests
     [Test]
     public async Task OverTheProtocolACorrectlySpelledCallReachesTheTool()
     {
-        await using var session = await InMemorySession.StartAsync(TestContext.CurrentContext.CancellationToken);
+        await using var session = await StartSessionAsync();
 
         var result = await session.Client.CallToolAsync(
             new CallToolRequestParams { Name = "getRule", Arguments = Arguments(("ruleKey", "csharpsquid:S2259")) },
@@ -137,68 +131,11 @@ public class ToolArgumentNamesTests
     private static string Text(CallToolResult result) =>
         string.Concat(result.Content.OfType<TextContentBlock>().Select(block => block.Text));
 
-    /// <summary>The production server and a client, connected by two in-memory pipes.</summary>
-    private sealed class InMemorySession : IAsyncDisposable
-    {
-        private readonly Pipe _toServer;
-        private readonly Pipe _toClient;
-        private readonly ServiceProvider _provider;
-        private readonly CancellationTokenSource _stop;
-        private readonly Task _server;
-
-        private InMemorySession(Pipe toServer, Pipe toClient, ServiceProvider provider, CancellationTokenSource stop, Task server, McpClient client)
-        {
-            _toServer = toServer;
-            _toClient = toClient;
-            _provider = provider;
-            _stop = stop;
-            _server = server;
-            Client = client;
-        }
-
-        internal McpClient Client { get; }
-
-        internal static async Task<InMemorySession> StartAsync(CancellationToken cancellationToken)
-        {
-            var toServer = new Pipe();
-            var toClient = new Pipe();
-
-            // No organization, so a call that does reach getRule stops at its own check, offline.
-            SonarQubeMcpOptions options = ToolTestHost.CreateOptions(organization: null, logLevel: "Warning");
-
-            var services = new ServiceCollection();
-            McpServerSetup.AddServer(services, options)
-                .WithStreamServerTransport(toServer.Reader.AsStream(), toClient.Writer.AsStream());
-
-            var provider = services.BuildServiceProvider();
-            var stop = new CancellationTokenSource();
-            var server = provider.GetRequiredService<McpServer>().RunAsync(stop.Token);
-
-            var client = await McpClient.CreateAsync(
-                new StreamClientTransport(toServer.Writer.AsStream(), toClient.Reader.AsStream()),
-                cancellationToken: cancellationToken);
-
-            return new InMemorySession(toServer, toClient, provider, stop, server, client);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            await Client.DisposeAsync();
-            await _stop.CancelAsync();
-
-            try
-            {
-                await _server;
-            }
-            catch (OperationCanceledException)
-            {
-                // The cancellation above is how the server is stopped.
-            }
-
-            await _toServer.Writer.CompleteAsync();
-            await _toClient.Writer.CompleteAsync();
-            await _provider.DisposeAsync();
-            _stop.Dispose();
-        }
-    }
+    /// <summary>
+    /// No organization, so a call that does reach getRule stops at its own check, offline.
+    /// </summary>
+    private static Task<InMemorySession> StartSessionAsync() =>
+        InMemorySession.StartAsync(
+            ToolTestHost.CreateOptions(organization: null, logLevel: "Warning"),
+            TestContext.CurrentContext.CancellationToken);
 }

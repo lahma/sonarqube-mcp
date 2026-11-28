@@ -88,8 +88,8 @@ internal static class McpServerSetup
 
     /// <summary>
     /// Registers the whole server - logging, the SonarQube client, the MCP server with its request
-    /// filters and every tool class this configuration exposes - and returns the builder, to which
-    /// the caller adds a transport.
+    /// filters, every tool class this configuration exposes and the served skill - and returns the
+    /// builder, to which the caller adds a transport.
     /// </summary>
     /// <remarks>
     /// Separate from <see cref="RunStdioAsync"/> so the protocol-level tests serve the production
@@ -159,6 +159,14 @@ internal static class McpServerSetup
         if (toolTypes.Contains(typeof(IssueWriteTools)))
         {
             builder.WithTools<IssueWriteTools>(jsonOptions);
+        }
+
+        // D34: the shipped skill, unless something else installs it. Off, the server declares neither
+        // the Skills extension nor the resources capability - like read-only mode, a registration
+        // left out rather than a request refused.
+        if (options.ServeSkills)
+        {
+            builder.WithServedSkill();
         }
 
         return builder;

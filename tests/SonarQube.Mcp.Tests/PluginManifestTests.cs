@@ -26,7 +26,8 @@ namespace SonarQube.Mcp.Tests;
 /// the server has to be exactly the one <c>.mcp/server.json</c> documents, each entry wired to a
 /// <c>userConfig</c> option that exists, with secrecy agreeing between the two. A typo in a
 /// <c>${user_config.…}</c> placeholder does not fail anywhere — it passes the placeholder itself
-/// through as the credential.
+/// through as the credential. The one other kind of entry is a fixed setting, and the only ones
+/// allowed are those <see cref="FixedSettings"/> names.
 /// </para>
 /// <para>
 /// Read with <see cref="JsonDocument"/> rather than deserialized, for the reason
@@ -52,6 +53,24 @@ public class PluginManifestTests
     /// coincidence.
     /// </summary>
     private const string PluginName = "sonarqube-mcp";
+
+    private const string Prefix = SonarQubeMcpOptions.PluginOptionPrefix;
+
+    /// <summary>
+    /// The settings the manifest fixes instead of prompting for, by plain variable name, with their
+    /// values: the one exception to "every entry is a <c>${user_config.…}</c> placeholder" (D34).
+    /// </summary>
+    /// <remarks>
+    /// Named here so that the exception cannot grow unnoticed, and so that it can never hold a
+    /// credential: a fixed value is a value every install shares. Each still takes the prefix, so
+    /// every key in the block does, and it is read first, so it wins over the user's environment.
+    /// </remarks>
+    private static readonly Dictionary<string, string> FixedSettings = new(StringComparer.Ordinal)
+    {
+        // D34: the plugin installs the skill as a plugin skill, so the server must not also serve it
+        // over MCP, or the client lists it twice.
+        ["SONARQUBE_MCP_SKILLS"] = "off",
+    };
 
     /// <summary>
     /// The plugin's source is the repository root, which is what lets the manifest point at the one
@@ -183,9 +202,10 @@ public class PluginManifestTests
 
         var options = plugin.RootElement.GetProperty("userConfig");
 
-        var passed = SingleServer(plugin).GetProperty("env")
-            .EnumerateObject()
-            .ToDictionary(entry => entry.Name, entry => entry.Value.GetString()!, StringComparer.Ordinal);
+        // Everything but the named fixed settings, which ThePluginFixesExactlyTheSettingsItNames holds.
+        var passed = PassedEnvironment(plugin)
+            .Where(entry => !(entry.Key.StartsWith(Prefix, StringComparison.Ordinal) && FixedSettings.ContainsKey(entry.Key[Prefix.Length..])))
+            .ToDictionary(StringComparer.Ordinal);
 
         // The manifest writes to the plugin-option names, never to the plain ones. That is the fix
         // for issue #1 and it is the whole reason this indirection exists: an option the user never
@@ -235,6 +255,57 @@ public class PluginManifestTests
                 + "sensitive is written to settings.json in the clear.");
         }
     }
+
+    /// <summary>
+    /// The block's one other kind of entry, and why it differs: a fixed value is never blank, so it
+    /// cannot shadow anything the way an unfilled prompt does (D31). It takes the prefix anyway, so
+    /// that every key in the block does, and it is read through the same plugin-option layer.
+    /// </summary>
+    [Test]
+    public void ThePluginFixesExactlyTheSettingsItNames()
+    {
+        var root = RepositoryRoot.FullPath;
+
+        using var plugin = Read(root, PluginPath);
+        using var server = Read(root, ServerManifestPath);
+
+        var passed = PassedEnvironment(plugin);
+
+        foreach (var name in passed.Keys)
+        {
+            Assert.That(name, Does.StartWith(Prefix).Using(StringComparison.Ordinal), "Every key the plugin passes carries the plugin-option prefix (D31).");
+        }
+
+        var literals = passed
+            .Where(entry => !entry.Value.StartsWith("${user_config.", StringComparison.Ordinal))
+            .ToDictionary(entry => entry.Key[Prefix.Length..], entry => entry.Value, StringComparer.Ordinal);
+
+        Assert.That(
+            literals,
+            Is.EquivalentTo(FixedSettings),
+            $"{PluginPath} passes a fixed value this test does not name. A literal is shared by every install: "
+            + "state the exception in FixedSettings, or prompt for it.");
+
+        var documented = NuGetPackage(server)
+            .GetProperty("environmentVariables")
+            .EnumerateArray()
+            .Select(variable => variable.GetProperty("name").GetString()!);
+
+        Assert.That(FixedSettings.Keys.Intersect(documented, StringComparer.Ordinal), Is.Empty, "A documented variable is prompted for, never fixed.");
+
+        // D34 end to end: the block as the plugin hands it over turns serving off, even in an
+        // environment that turns it on.
+        var options = SonarQubeMcpOptions.FromEnvironment(name =>
+            passed.TryGetValue(name, out var value) ? value : name == "SONARQUBE_MCP_SKILLS" ? "on" : null);
+
+        Assert.That(options.ServeSkills, Is.False);
+    }
+
+    /// <summary>The one server's environment block, by variable name.</summary>
+    private static Dictionary<string, string> PassedEnvironment(JsonDocument plugin)
+        => SingleServer(plugin).GetProperty("env")
+            .EnumerateObject()
+            .ToDictionary(entry => entry.Name, entry => entry.Value.GetString()!, StringComparer.Ordinal);
 
     private static JsonDocument Read(string root, string relativePath)
         => JsonDocument.Parse(File.ReadAllText(Path.Combine(root, relativePath)));
