@@ -309,8 +309,8 @@ internal sealed class IssueReadTools
     [Description(
         "Searches a project's security hotspots - code that is security-sensitive and needs a human decision. " +
         "SonarQube Cloud deprecated hotspots in June 2026 and is migrating them into issues tagged " +
-        "former-hotspot: once a project is migrated this returns nothing and searchIssues with " +
-        "tags=former-hotspot finds them instead, so an empty result is not proof of no security findings. Defaults " +
+        "former-hotspot, and one project can hold both forms: a security review reads this and searchIssues " +
+        "with tags=former-hotspot, and an empty result here is not proof of no security findings. Defaults " +
         "to every hotspot; pass status=TO_REVIEW for the ones nobody has looked at yet. Each result carries " +
         "vulnerabilityProbability (LOW/MEDIUM/HIGH), which is how likely SonarQube thinks it is to be real. " +
         "Note that assigneeId is an internal UUID on this endpoint, not a login. Results are paginated.")]

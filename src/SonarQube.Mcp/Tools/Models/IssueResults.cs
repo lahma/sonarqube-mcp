@@ -306,19 +306,17 @@ internal sealed record RuleDetail
     /// <summary>The rule repository, for example <c>csharpsquid</c>.</summary>
     public string? Repository { get; init; }
 
-    /// <summary>The legacy type: <c>CODE_SMELL</c>, <c>BUG</c>, <c>VULNERABILITY</c> or <c>SECURITY_HOTSPOT</c>.</summary>
-    public string? Type { get; init; }
-
-    /// <summary>The legacy severity.</summary>
-    public string? Severity { get; init; }
-
     /// <summary>The clean-code attribute.</summary>
     public string? CleanCodeAttribute { get; init; }
 
     /// <summary>Its category.</summary>
     public string? CleanCodeAttributeCategory { get; init; }
 
-    /// <summary>The clean-code impacts this rule's issues carry.</summary>
+    /// <summary>
+    /// The clean-code impacts this rule's issues carry — its only severity. <c>rules/search</c>
+    /// deprecated the rule's own <c>severity</c> and <c>type</c> for these on 21 August 2026, and both
+    /// are the legacy vocabulary this server keeps off the tool boundary, so neither is reported.
+    /// </summary>
     public IReadOnlyList<Impact> Impacts { get; init; } = [];
 
     /// <summary>The rule's tags.</summary>

@@ -35,7 +35,8 @@ none at all, without saying which.
    status is the other reason a pull request appears to have no findings, and it is the only place
    the scanner's error message is visible.
 2. `listPullRequests` — where the `pullRequest` value comes from. It is the SCM number as a string,
-   not the branch name.
+   not the branch name. Its `commitSha` is the commit that analysis ran on: when it is not the
+   checkout's `git rev-parse HEAD`, everything read for that pull request describes an earlier push.
 3. `getQualityGateStatus` with that `pullRequest`.
 4. `summarizeIssues` with the same `pullRequest` — what the change introduced, grouped, in one call.
    On a pull request the list is usually short enough to read directly with `searchIssues`; on a
@@ -106,12 +107,15 @@ comes back empty.
 
 ## A hotspot pass
 
-SonarQube Cloud is migrating hotspots into issues: a migrated one is an issue tagged
-`former-hotspot`, found with `searchIssues` (`tags="former-hotspot"`) and reviewed with
-`transitionIssue` — `accept` where a hotspot would have been marked SAFE — while `searchHotspots`
-lists only those not moved yet. Either way they are security decisions, and the decision is a human's.
+SonarQube Cloud is migrating hotspots into issues, and one project can hold both forms at once: a
+migrated one is an issue tagged `former-hotspot`, found with `searchIssues`
+(`tags="former-hotspot"`) and reviewed with `transitionIssue` — `accept` where a hotspot would have
+been marked SAFE — while `searchHotspots` lists only those not moved yet. **A security sweep reads
+both**; neither list alone is the project's security findings, and an empty one proves nothing.
+Either way they are security decisions, and the decision is a human's.
 
-1. `searchHotspots` with `status="TO_REVIEW"` — the ones nobody has looked at.
+1. `searchHotspots` with `status="TO_REVIEW"` — the ones nobody has looked at — and `searchIssues`
+   with `tags="former-hotspot"` for the ones already moved.
 2. `getHotspot` — the risk description, what an attacker could do, how to make it safe, and
    `canChangeStatus`, which is `false` when this token may not record a review.
 3. **Read the code in the checkout** and decide.

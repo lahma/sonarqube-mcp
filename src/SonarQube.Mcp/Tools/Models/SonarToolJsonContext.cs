@@ -72,6 +72,7 @@ namespace SonarQube.Mcp.Tools.Models;
 
 // Measure, metric and coverage results.
 [JsonSerializable(typeof(MeasureValue))]
+[JsonSerializable(typeof(NewCodePeriod))]
 [JsonSerializable(typeof(MeasuresResult))]
 [JsonSerializable(typeof(ComponentMeasures))]
 [JsonSerializable(typeof(ComponentMeasuresResult))]

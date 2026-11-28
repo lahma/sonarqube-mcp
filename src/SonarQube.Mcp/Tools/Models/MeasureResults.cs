@@ -33,6 +33,27 @@ internal sealed record MeasureValue
     public bool? BestValue { get; init; }
 }
 
+/// <summary>
+/// What "new code" means for the scope that was read: the period every <c>newCodeValue</c> is measured
+/// in.
+/// </summary>
+/// <remarks>
+/// Only a branch has one. A pull request's new code is its diff against its target branch, so its
+/// response carries no period, and a branch SonarQube defines no period for has no <c>new_*</c>
+/// measures at all — both are said in the result's note.
+/// </remarks>
+internal sealed record NewCodePeriod
+{
+    /// <summary>How the project defines new code, as SonarQube names it, for example <c>previous_version</c>.</summary>
+    public string? Mode { get; init; }
+
+    /// <summary>When the period starts: new code is what changed after this.</summary>
+    public DateTimeOffset? Since { get; init; }
+
+    /// <summary>The mode's argument, for example the version the period is counted from.</summary>
+    public string? Parameter { get; init; }
+}
+
 /// <summary>The measures of one component.</summary>
 internal sealed record MeasuresResult
 {
@@ -51,6 +72,9 @@ internal sealed record MeasuresResult
     /// <summary>The pull request, when the call named one.</summary>
     public string? PullRequest { get; init; }
 
+    /// <summary>The new-code period of the scope, when it has one.</summary>
+    public NewCodePeriod? NewCodePeriod { get; init; }
+
     /// <summary>The measures that had a value.</summary>
     public IReadOnlyList<MeasureValue> Measures { get; init; } = [];
 
@@ -63,6 +87,9 @@ internal sealed record MeasuresResult
 
     /// <summary>The component's page in SonarQube.</summary>
     public string? Url { get; init; }
+
+    /// <summary>Set only when there is something about this result the caller has to know.</summary>
+    public string? Note { get; init; }
 }
 
 /// <summary>One component in a subtree measure listing.</summary>
@@ -110,6 +137,9 @@ internal sealed record ComponentMeasuresResult
 
     /// <summary>The requested metrics no component on this page reported. Absent is not zero.</summary>
     public IReadOnlyList<string> MissingMetrics { get; init; } = [];
+
+    /// <summary>The new-code period of the scope, when it has one.</summary>
+    public NewCodePeriod? NewCodePeriod { get; init; }
 }
 
 /// <summary>One point in a metric's history.</summary>

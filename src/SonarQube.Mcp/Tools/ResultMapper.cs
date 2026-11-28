@@ -171,6 +171,7 @@ internal static class ResultMapper
                 Vulnerabilities = pullRequest.Status?.Vulnerabilities,
                 CodeSmells = pullRequest.Status?.CodeSmells,
                 AnalysisDate = pullRequest.AnalysisDate,
+                CommitSha = pullRequest.Commit?.Sha,
                 ScmUrl = pullRequest.Url,
                 Url = ComponentKeys.ProjectUrl(baseUrl, project, new AnalysisScope(null, pullRequest.Key)),
             });
@@ -449,8 +450,6 @@ internal static class ResultMapper
             Name = rule.Name,
             Language = rule.LangName ?? rule.Lang,
             Repository = rule.Repo,
-            Type = rule.Type,
-            Severity = rule.Severity,
             CleanCodeAttribute = rule.CleanCodeAttribute,
             CleanCodeAttributeCategory = rule.CleanCodeAttributeCategory,
             Impacts = Impacts(rule.Impacts),
@@ -513,8 +512,9 @@ internal static class ResultMapper
 
     /// <summary>
     /// Attached to an empty hotspot search. SonarQube Cloud deprecated hotspots on 16 June 2026 and moves
-    /// them into issues tagged <c>former-hotspot</c>, after which this endpoint answers with nothing -
-    /// indistinguishable, without this note, from a project that has no security findings at all.
+    /// them into issues tagged <c>former-hotspot</c>, and one project can hold both forms, so an empty
+    /// answer here can mean the project's hotspots have all moved - which, without this note, reads as
+    /// a project with no security findings at all.
     /// </summary>
     internal const string HotspotMigrationNote =
         "No hotspots matched. SonarQube Cloud is migrating security hotspots into issues tagged " +
@@ -612,6 +612,7 @@ internal static class ResultMapper
         var component = response.Component;
         var returned = new HashSet<string>(StringComparer.Ordinal);
         MeasureFormatting.CollectMetrics(component?.Measures, returned);
+        var period = Period(response.Periods);
 
         return new MeasuresResult
         {
@@ -620,9 +621,11 @@ internal static class ResultMapper
             ProjectKey = component?.Project ?? project,
             Branch = scope.Branch,
             PullRequest = scope.PullRequest,
+            NewCodePeriod = period,
             Measures = MeasureFormatting.Values(component?.Measures),
             MissingMetrics = MeasureFormatting.MissingMetrics(requestedMetrics, returned),
             Url = ComponentKeys.ComponentUrl(baseUrl, project, component?.Key, scope),
+            Note = NewCodeNote(requestedMetrics, returned, period, scope),
         };
     }
 
@@ -668,6 +671,7 @@ internal static class ResultMapper
 
         // The ranking filter matched nothing, which is not the same as the scope being empty.
         var emptyRanking = page.Total is 0 && !string.IsNullOrEmpty(sortByMetric) ? sortByMetric : null;
+        var period = Period(response.Periods);
 
         return new ComponentMeasuresResult
         {
@@ -676,10 +680,13 @@ internal static class ResultMapper
             PageSize = page.PageSize,
             TotalCount = page.Total,
             HasMore = HasMore(page),
-            Note = emptyRanking is null ? CapNote(page.Total) : EmptyRankingNote(emptyRanking),
+            Note = JoinNotes(
+                emptyRanking is null ? CapNote(page.Total) : EmptyRankingNote(emptyRanking),
+                NewCodeNote(requestedMetrics, returned, period, scope)),
             MissingMetrics = emptyRanking is null
                 ? MeasureFormatting.MissingMetrics(requestedMetrics, returned)
                 : [emptyRanking],
+            NewCodePeriod = period,
         };
     }
 
@@ -1022,6 +1029,61 @@ internal static class ResultMapper
         "there was no row to report them on. " + sortByMetric + " is not measured here; it is not measured " +
         "as zero. Read one component with getComponentMeasures to see what is measured, or call listMetrics " +
         "to check the key exists.";
+
+    /// <summary>The scope's new-code period, from the period definitions on the response envelope.</summary>
+    private static NewCodePeriod? Period(IReadOnlyList<MeasurePeriodDto>? periods)
+    {
+        var period = MeasureFormatting.FirstNewCodePeriod(periods);
+
+        return period is null || (period.Mode is null && period.Date is null && period.Parameter is null)
+            ? null
+            : new NewCodePeriod { Mode = period.Mode, Since = period.Date, Parameter = period.Parameter };
+    }
+
+    /// <summary>
+    /// Says what new code is where the response leaves it unsaid: on a pull request, and on a branch
+    /// that has no new-code period.
+    /// </summary>
+    /// <remarks>
+    /// Both are silent on the wire. A pull request's response never carries a period, because its new
+    /// code is its own diff; and a branch with none answers every <c>new_*</c> metric by leaving it
+    /// out, which <c>missingMetrics</c> alone reads as "not measured" rather than as "this branch has
+    /// no new code to measure". Nothing is said when no <c>new_*</c> metric was asked for.
+    /// </remarks>
+    private static string? NewCodeNote(
+        IReadOnlyList<string> requestedMetrics,
+        IReadOnlyCollection<string> returned,
+        NewCodePeriod? period,
+        AnalysisScope scope)
+    {
+        if (period is not null)
+        {
+            return null;
+        }
+
+        if (scope.PullRequest is not null)
+        {
+            return requestedMetrics.Any(MeasureFormatting.IsNewCode)
+                ? "On a pull request, new code is the pull request's diff against its target branch, so there " +
+                  "is no newCodePeriod and every newCodeValue measures that diff."
+                : null;
+        }
+
+        var missing = requestedMetrics
+            .Where(metric => MeasureFormatting.IsNewCode(metric) && !returned.Contains(metric))
+            .ToArray();
+
+        return missing.Length == 0
+            ? null
+            : "SonarQube reported no new-code period for this branch, and without one it computes no new_* " +
+              "metric: " + string.Join(", ", missing) + (missing.Length == 1
+                  ? " is missing for that reason, not because its value is zero."
+                  : " are missing for that reason, not because their values are zero.");
+    }
+
+    /// <summary>Puts two optional notes into one, in the order given.</summary>
+    private static string? JoinNotes(string? first, string? second) =>
+        first is null ? second : second is null ? first : first + " " + second;
 
     /// <summary>Warns when the 10,000-result window is in reach, before the caller pages into it.</summary>
     private static string? CapNote(int? total) =>
@@ -1368,6 +1430,7 @@ internal static class ResultMapper
         Status = task.Status,
         Branch = task.Branch,
         PullRequest = task.PullRequest,
+        AnalysisId = task.AnalysisId,
         SubmittedAt = task.SubmittedAt,
         StartedAt = task.StartedAt,
 
