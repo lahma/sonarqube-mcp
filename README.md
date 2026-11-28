@@ -92,7 +92,7 @@ named `sonarqube-mcp-{version}-{rid}` and contains the executable, `LICENSE` and
 | macOS Apple silicon | `osx-arm64` | `sonarqube-mcp-{version}-osx-arm64.tar.gz` |
 
 ```bash
-tar -xzf sonarqube-mcp-1.4.0-linux-x64.tar.gz
+tar -xzf sonarqube-mcp-1.5.0-linux-x64.tar.gz
 chmod +x sonarqube-mcp
 ./sonarqube-mcp --version
 ```
@@ -123,7 +123,7 @@ downloads and runs it in one step, so there is nothing to install and nothing to
 hand:
 
 ```bash
-dnx mcp-sonarqube@1.4.0 --yes -- status
+dnx mcp-sonarqube@1.5.0 --yes -- status
 ```
 
 `--yes` accepts the download prompt and is consumed by `dnx` itself; everything after it is passed
@@ -136,7 +136,7 @@ speaks MCP over stdio, which is how a client should launch it:
     "sonarqube": {
       "type": "stdio",
       "command": "dnx",
-      "args": ["mcp-sonarqube@1.4.0", "--yes"],
+      "args": ["mcp-sonarqube@1.5.0", "--yes"],
       "env": {
         "SONARQUBE_TOKEN": "...",
         "SONARQUBE_ORG": "my-org"
@@ -146,7 +146,7 @@ speaks MCP over stdio, which is how a client should launch it:
 }
 ```
 
-Pin the version (`@1.4.0`) rather than floating: an MCP server is something an agent runs on your
+Pin the version (`@1.5.0`) rather than floating: an MCP server is something an agent runs on your
 behalf, and a pinned version is one you decided to run. `dnx` is part of the .NET 10 SDK — if a
 client reports *the command "dnx" was not found*, that is what is missing. The server itself needs
 no .NET runtime on the five platforms above; only the `any` fallback runs on the SDK's runtime.
@@ -402,7 +402,7 @@ Three more passes worth knowing, all described in full in the shipped skill:
 
 ```
 $ sonarqube-mcp status
-sonarqube-mcp 1.4.0
+sonarqube-mcp 1.5.0
 
 Configuration
   Base URL:          https://sonarcloud.io
