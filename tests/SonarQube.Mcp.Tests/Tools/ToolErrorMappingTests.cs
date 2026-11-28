@@ -27,7 +27,7 @@ namespace SonarQube.Mcp.Tests.Tools;
 /// <para>
 /// <b>Static state.</b> <see cref="ToolErrors.UseOptions"/> and
 /// <see cref="ToolErrors.UseLoggerFactory"/> are process-wide, because the funnel is reached from
-/// nineteen tools that must not each carry a parameter the schema would then have to exclude. Every
+/// every tool, and no tool may carry a parameter the schema would then have to exclude. Every
 /// test that changes them restores the defaults in a <c>finally</c>, and the class restores them
 /// again on dispose, so a failure part-way through cannot leak a token-bearing configuration into
 /// another test.
@@ -41,6 +41,9 @@ public sealed class ToolErrorMappingTests : IDisposable
     /// <summary>What SonarQube answers when a transition is not legal from the current state.</summary>
     private const string TransitionRefused =
         """{"errors":[{"msg":"Transition action 'resolve' does not exist for issue"}]}""";
+
+    /// <summary>The words of the 404 advice for a file a pull request did not change.</summary>
+    private const string OutsideThePullRequest = "data only for the files the pull request changed";
 
     /// <inheritdoc />
     public void Dispose() => ResetFunnel();
@@ -328,6 +331,78 @@ public sealed class ToolErrorMappingTests : IDisposable
 
         Assert.That(exception!.Message,
             Contains.Substring("component quartznet_quartznet:src/Missing.cs in project quartznet_quartznet").Using(StringComparison.Ordinal));
+
+        // No pull request, so nothing about the files one changed.
+        Assert.That(exception.Message, !Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// On a pull request, a read of any file the pull request did not change is a 404 in the words of
+    /// an unknown pull request — every measure, source and duplication endpoint answers so (C21) — and
+    /// the message says the likelier reason instead of sending the caller to check a project key.
+    /// </summary>
+    [TestCase("getDuplications")]
+    [TestCase("getFileCoverage")]
+    [TestCase("getComponentMeasures")]
+    [TestCase("listComponentMeasures")]
+    [TestCase("getMeasuresHistory")]
+    public async Task ANotFoundForAFileOnAPullRequestSaysThePullRequestMayNotHaveChangedIt(string tool)
+    {
+        const string File = "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.NotFound, SonarFixtures.Read("error-404-pull-request-component.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+        var options = ToolTestHost.CreateOptions();
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+
+        Func<Task> call = tool switch
+        {
+            "getDuplications" => () => MeasureReadTools.GetDuplicationsAsync(
+                client, options, File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "getFileCoverage" => () => MeasureReadTools.GetFileCoverageAsync(
+                client, options, File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "getComponentMeasures" => () => MeasureReadTools.GetComponentMeasuresAsync(
+                client, options, ["ncloc"], component: File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "listComponentMeasures" => () => MeasureReadTools.ListComponentMeasuresAsync(
+                client, options, ["ncloc"], component: "src/Quartz/Impl", pullRequest: "4445", cancellationToken: cancellationToken),
+            _ => () => MeasureReadTools.GetMeasuresHistoryAsync(
+                client, options, ["ncloc"], component: File, pullRequest: "4445", cancellationToken: cancellationToken),
+        };
+
+        var exception = await Assert.ThrowsAsync<McpException>(() => call());
+
+        Assert.That(exception!.Message, Contains.Substring("of pull request '4445' not found").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("without pullRequest").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("listPullRequests").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The same 404 for the project itself does mean the pull request is unknown, so it gets the
+    /// ordinary advice and nothing about files.
+    /// </summary>
+    [Test]
+    public async Task ANotFoundForTheProjectOnAPullRequestDoesNotBlameAnUnchangedFile()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(
+            HttpStatusCode.NotFound,
+            """{"errors":[{"msg":"Component 'quartznet_quartznet' of pull request '999999' not found"}]}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            MeasureReadTools.GetComponentMeasuresAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                ["ncloc"],
+                pullRequest: "999999",
+                cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception!.Message, Contains.Substring("listBranches and listPullRequests").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
     }
 
     // ---------------------------------------------------------------------------------------

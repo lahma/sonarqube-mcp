@@ -119,7 +119,7 @@ public class AgentSkillTests
             $"description is {description.Length} characters; the spec allows 1024.");
     }
 
-    /// <summary>The nineteen MCP names, read off the built tools rather than off any list.</summary>
+    /// <summary>The MCP names of every tool, read off the built tools rather than off any list.</summary>
     private static HashSet<string> ToolNames()
     {
         var names = ToolTestHost.Tools

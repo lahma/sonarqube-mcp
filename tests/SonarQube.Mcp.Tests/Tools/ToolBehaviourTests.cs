@@ -3333,6 +3333,331 @@ public class ToolBehaviourTests
             Is.EqualTo<string[]>(["owaspTop10-2021", "cwe", "sonarsourceSecurity"]));
     }
 
+    // ---------------------------------------------------------------------------------------
+    // getDuplications
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The live answer for a file whose one duplication has its copy in another file: the block's
+    /// <c>_ref</c> is joined to <c>files</c> and comes back as a path, and <c>from</c> plus
+    /// <c>size</c> becomes an inclusive range — 352 and 71 lines is 352–422 (C21).
+    /// </summary>
+    [Test]
+    public async Task DuplicationsJoinEachBlockToThePathOfItsFile()
+    {
+        using var handler = Stub("duplications-show.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Path(handler), Is.EqualTo("/api/duplications/show"));
+        Assert.That(Query(handler, "key"), Is.EqualTo(Project + ":src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs"));
+        Assert.That(Names(handler), Is.EqualTo<string[]>(["key"]));
+
+        Assert.That(result.Path, Is.EqualTo("src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs"));
+        Assert.That(result.Url, Contains.Substring("/code?id=" + Project + "&selected=").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Is.Null);
+
+        var duplication = result.Duplications.Single();
+
+        Assert.That(duplication.Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 352, To = 422 } }));
+        Assert.That(
+            duplication.Copies,
+            Is.EqualTo(new[] { new DuplicationCopy { Path = "src/Quartz/Impl/Triggers/DailyTimeIntervalTriggerImpl.cs", From = 421, To = 491 } }));
+        Assert.That(duplication.MoreCopies, Is.Null);
+    }
+
+    /// <summary>
+    /// What the result never carries: SonarQube's keys, uuids and project names stay on the wire side,
+    /// and a copy in the same project does not name it.
+    /// </summary>
+    [Test]
+    public async Task DuplicationsCarryPathsAndLinesAndNoKeysUuidsOrProjectNames()
+    {
+        using var handler = Stub("duplications-show.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var json = JsonSerializer.Serialize(result, ToolTestHost.SerializerOptions);
+
+        foreach (var absent in new[] { "\"key\"", "\"uuid\"", "\"_ref\"", "\"size\"", "\"projectName\"", "\"project\"", "\"component\"", "AYloOOpNDxkN1HbE4zJ0" })
+        {
+            Assert.That(json, !Contains.Substring(absent).Using(StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// A file that repeats itself: every block of all three live duplications is in the file read, so
+    /// each lands in <c>blocks</c> — three of them in the second — and no duplication has a copy.
+    /// </summary>
+    [Test]
+    public async Task AFileThatRepeatsItselfHasItsBlocksAndNoCopies()
+    {
+        using var handler = Stub("duplications-show-same-file.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Recurrence/RecurrenceRule.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Count, Is.EqualTo(3));
+        Assert.That(
+            result.Duplications.Select(duplication => duplication.Blocks.Select(block => $"{block.From}-{block.To}").ToArray()),
+            Is.EqualTo<string[][]>([["281-322", "646-687"], ["281-312", "467-499", "646-677"], ["465-499", "644-677"]]));
+        Assert.That(result.Duplications.SelectMany(duplication => duplication.Copies), Is.Empty);
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// No duplication is SonarQube's answer about the file, and the note says so rather than leaving
+    /// an empty list to read as "not measured".
+    /// </summary>
+    [Test]
+    public async Task AFileWithNoDuplicationSaysSonarQubeReportsNone()
+    {
+        using var handler = Stub("duplications-show-none.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/RAMJobStore.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications, Is.Empty);
+        Assert.That(result.Path, Is.EqualTo("src/Quartz/Impl/RAMJobStore.cs"));
+        Assert.That(result.Note, Contains.Substring("SonarQube reports no duplicated block in this file").Using(StringComparison.Ordinal));
+    }
+
+    [TestCase("feature/x", null, "branch", "feature/x")]
+    [TestCase(null, "4445", "pullRequest", "4445")]
+    public async Task DuplicationsAreReadInTheScopeTheCallNames(string? branch, string? pullRequest, string parameter, string value)
+    {
+        using var handler = Stub("duplications-show-none.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            FileKey,
+            branch: branch,
+            pullRequest: pullRequest,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, parameter), Is.EqualTo(value));
+        Assert.That(Names(handler), Is.EquivalentTo(new[] { "key", parameter }));
+        Assert.That(result.Url, Contains.Substring("&" + parameter + "=").Using(StringComparison.Ordinal));
+    }
+
+    [Test]
+    public async Task DuplicationsRefuseABranchAndAPullRequestTogetherBeforeAnyRequest()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = ToolTestHost.CreateClient(handler);
+
+        await Assert.ThrowsAsync<McpException>(() => MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            FileKey,
+            branch: "main",
+            pullRequest: "4445",
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
+    /// <summary>
+    /// The live pull-request shape: the copy is in a file the pull request did not change, and its
+    /// entry in <c>files</c> carries no project. It is the pull request's own project, so the path is
+    /// still the project-relative one and the copy names no project.
+    /// </summary>
+    [Test]
+    public async Task OnAPullRequestACopyInAnUnchangedFileHasItsPathAndNoProject()
+    {
+        using var handler = Stub("duplications-show-pullrequest.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz.Mcp/Impl/McpRecords.cs",
+            pullRequest: "4435",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var duplication = result.Duplications.Single();
+
+        Assert.That(duplication.Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 105, To = 120 } }));
+        Assert.That(
+            duplication.Copies,
+            Is.EqualTo(new[] { new DuplicationCopy { Path = "src/Quartz.AspNetCore/AspNetCore/HttpApi/Util/ExceptionHandler.cs", From = 88, To = 103 } }));
+        Assert.That(result.Url, Contains.Substring("&pullRequest=4435").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A copy in another project names that project, and a project key with a colon in it — a
+    /// Maven-style <c>group:artifact</c> key, which SonarQube Cloud has — is stripped whole from the
+    /// path rather than at its first colon, also for a partner whose entry carries no project, as a
+    /// pull request sends one it did not change.
+    /// </summary>
+    [Test]
+    public async Task ACopyInAnotherProjectNamesItAndAColonInAProjectKeyStaysOutOfThePath()
+    {
+        const string Own = "org.example:widget";
+        const string Other = "org.example:gadget";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload(
+            files: [(Own, "src/main/java/A.java"), (Other, "src/main/java/B.java"), (Own, "src/main/java/C.java")],
+            duplications: [[(1, 10, 20), (2, 30, 20), (3, 50, 20)]],
+            withoutProject: new HashSet<int> { 3 }));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/main/java/A.java",
+            projectKey: Own,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Path, Is.EqualTo("src/main/java/A.java"));
+        Assert.That(result.Duplications.Single().Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 10, To = 29 } }));
+        Assert.That(
+            result.Duplications.Single().Copies,
+            Is.EqualTo(new[]
+            {
+                new DuplicationCopy { Path = "src/main/java/B.java", From = 30, To = 49, Project = Other },
+                new DuplicationCopy { Path = "src/main/java/C.java", From = 50, To = 69 },
+            }));
+    }
+
+    /// <summary>
+    /// At most a hundred copies in all, shared evenly: two duplications of eighty copies each list
+    /// fifty apiece and count the thirty they leave out, and the note adds them up.
+    /// </summary>
+    [Test]
+    public async Task CopiesAreSharedOutUpToTheCapAndTheRestCounted()
+    {
+        var files = new List<(string Project, string Path)> { (Project, "src/A.cs") };
+        files.AddRange(Enumerable.Range(1, 160).Select(index => (Project, $"src/Copy{index}.cs")));
+
+        var duplications = Enumerable.Range(0, 2)
+            .Select(group => (IReadOnlyList<(int File, int From, int Size)>)
+                [(1, (group * 100) + 1, 10), .. Enumerable.Range(2 + (group * 80), 80).Select(file => (file, 5, 10))])
+            .ToArray();
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload(files, duplications));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/A.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Select(duplication => duplication.Copies.Count), Is.EqualTo<int[]>([50, 50]));
+        Assert.That(result.Duplications.Select(duplication => duplication.MoreCopies), Is.EqualTo<int?[]>([30, 30]));
+        Assert.That(result.Duplications[1].Copies[0].Path, Is.EqualTo("src/Copy81.cs"));
+        Assert.That(result.Note, Contains.Substring("60 copies are not listed").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("at most 50").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Past the file's first 500 blocks, whole duplications are left out and counted, never thinned:
+    /// sixty duplications of ten blocks each list fifty.
+    /// </summary>
+    [Test]
+    public async Task DuplicationsPastTheBlockCapAreCountedRatherThanListed()
+    {
+        var duplications = Enumerable.Range(0, 60)
+            .Select(group => (IReadOnlyList<(int File, int From, int Size)>)
+                [.. Enumerable.Range(0, 10).Select(block => (1, (group * 1_000) + (block * 20) + 1, 10))])
+            .ToArray();
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload([(Project, "src/Table.cs")], duplications));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Table.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Count, Is.EqualTo(50));
+        Assert.That(result.Duplications, Has.All.Matches<Duplication>(duplication => duplication!.Blocks.Count == 10));
+        Assert.That(result.Note, Contains.Substring("10 of the file's 60 duplications are not listed").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("first 500 blocks").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("duplicatedLines").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A <c>duplications/show</c> body: <paramref name="files"/> become <c>files</c> keyed "1", "2"…
+    /// in order, the first being the file read, and each block names its file by that 1-based index.
+    /// The files in <paramref name="withoutProject"/> carry no <c>project</c>, as a pull request
+    /// sends a file it did not change.
+    /// </summary>
+    internal static string DuplicationsPayload(
+        IReadOnlyList<(string Project, string Path)> files,
+        IReadOnlyList<IReadOnlyList<(int File, int From, int Size)>> duplications,
+        IReadOnlySet<int>? withoutProject = null)
+    {
+        var fileMap = new System.Text.Json.Nodes.JsonObject();
+
+        for (var index = 0; index < files.Count; index++)
+        {
+            var (project, path) = files[index];
+
+            fileMap[(index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)] =
+                withoutProject?.Contains(index + 1) == true
+                    ? new System.Text.Json.Nodes.JsonObject { ["key"] = project + ":" + path, ["name"] = path, ["pullRequest"] = "4435" }
+                    : new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["key"] = project + ":" + path,
+                        ["name"] = path,
+                        ["uuid"] = "AYloOOpNDxkN1HbE4z" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        ["project"] = project,
+                        ["projectUuid"] = "AYloNkLywDG_abJFLUp5",
+                        ["projectName"] = project,
+                    };
+        }
+
+        var groups = new System.Text.Json.Nodes.JsonArray();
+
+        foreach (var duplication in duplications)
+        {
+            var blocks = new System.Text.Json.Nodes.JsonArray();
+
+            foreach (var (file, from, size) in duplication)
+            {
+                blocks.Add(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["from"] = from,
+                    ["size"] = size,
+                    ["_ref"] = file.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                });
+            }
+
+            groups.Add(new System.Text.Json.Nodes.JsonObject { ["blocks"] = blocks });
+        }
+
+        return new System.Text.Json.Nodes.JsonObject { ["duplications"] = groups, ["files"] = fileMap }.ToJsonString();
+    }
+
     private static StubHttpMessageHandler Stub(string fixture)
     {
         var handler = new StubHttpMessageHandler();

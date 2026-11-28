@@ -63,4 +63,32 @@ internal static class ResultBudget
     /// characters a line. A real file is far smaller: 1,111 lines of Java measured 7,288.
     /// </summary>
     internal const int GetFileCoverage = (2_000 * 67) + (3 * 2_000 * 5) + Envelope;
+
+    /// <summary>
+    /// The most copies getDuplications lists, shared evenly between the duplications it lists; each
+    /// duplication counts the rest of its own in <c>moreCopies</c>.
+    /// </summary>
+    /// <remarks>
+    /// getDuplications has no argument that narrows it, so it declares no bound and stays under
+    /// <see cref="InlineLimit"/> by listing less. Measured on 2026-11-28 over the 25 most duplicated
+    /// files of the 40 largest <c>apache</c> projects, uncapped answers reached about 283,000
+    /// characters, almost all of it copies: a generated token manager whose 100 duplications each
+    /// repeat in 100 other places. With this cap and <see cref="DuplicationBlocks"/> the largest of
+    /// the 25 answered 24,115, and a <c>quartznet</c> file 331 to 704.
+    /// </remarks>
+    internal const int DuplicationCopies = 100;
+
+    /// <summary>
+    /// How many of the file read's own blocks getDuplications lists before it leaves the remaining
+    /// duplications out, whole, and counts them in its note.
+    /// </summary>
+    /// <remarks>
+    /// The file read's blocks are what an agent edits, so they are never thinned within a
+    /// duplication. Seven of the 25 files measured have more than this, 524 to 886 blocks, and all of
+    /// them are lookup tables, generated code or SQL test scripts. The cap is what keeps a file that
+    /// repeats itself thousands of times inline: the largest answer the two caps allow — 100
+    /// duplications, the most one file had, holding 500 blocks, with 100 copies whose paths are 163
+    /// characters, the longest measured — is 38,742 characters.
+    /// </remarks>
+    internal const int DuplicationBlocks = 500;
 }

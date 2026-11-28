@@ -95,6 +95,7 @@ public class ToolSchemaTests
         "getFileCoverage",
         "component,projectKey,from,to,onlyUncovered,branch,pullRequest",
         "component")]
+    [TestCase("getDuplications", "component,projectKey,branch,pullRequest", "component")]
     [TestCase("transitionIssue", "issueKey,transition,comment", "issueKey,transition")]
     [TestCase("assignIssue", "issueKey,assignee", "issueKey")]
     [TestCase("addIssueComment", "issueKey,text", "issueKey,text")]
@@ -228,6 +229,7 @@ public class ToolSchemaTests
     [TestCase("getRule")]
     [TestCase("getHotspot")]
     [TestCase("getFileCoverage")]
+    [TestCase("getDuplications")]
     [TestCase("transitionIssue")]
     [TestCase("assignIssue")]
     [TestCase("addIssueComment")]

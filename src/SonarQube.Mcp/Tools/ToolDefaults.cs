@@ -26,7 +26,7 @@ internal readonly record struct AnalysisScope(string? Branch, string? PullReques
 /// </summary>
 /// <remarks>
 /// <para>
-/// Validation lives here rather than in each tool so that nineteen tools cannot drift into nineteen
+/// Validation lives here rather than in each tool so that the tools cannot drift into as many
 /// different opinions about what a page size, a missing project or a legacy severity name means.
 /// Everything thrown from this class is already an <see cref="McpException"/>: these are the caller's
 /// mistakes, and the message is the fix.

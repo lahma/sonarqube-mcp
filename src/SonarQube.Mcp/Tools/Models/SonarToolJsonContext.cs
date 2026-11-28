@@ -84,6 +84,10 @@ namespace SonarQube.Mcp.Tools.Models;
 [JsonSerializable(typeof(MetricListResult))]
 [JsonSerializable(typeof(FileCoverageLine))]
 [JsonSerializable(typeof(FileCoverageResult))]
+[JsonSerializable(typeof(DuplicatedBlock))]
+[JsonSerializable(typeof(DuplicationCopy))]
+[JsonSerializable(typeof(Duplication))]
+[JsonSerializable(typeof(DuplicationsResult))]
 
 // Write results.
 [JsonSerializable(typeof(IssueTransitionResult))]

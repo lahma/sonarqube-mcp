@@ -941,6 +941,34 @@ internal sealed class SonarApiClient : IDisposable
     }
 
     /// <summary>
+    /// Reads a file's duplicated blocks, and the files and lines each one repeats.
+    /// </summary>
+    /// <remarks>
+    /// The endpoint also takes <c>uuid</c>, deprecated since 6.5 and exclusive with <c>key</c>; only
+    /// <c>key</c> is sent. On a pull request it answers <c>404</c> for a file the pull request did not
+    /// change, the same answer as for a pull request that was never analysed.
+    /// </remarks>
+    /// <param name="key">The file's component key.</param>
+    /// <param name="branch">Branch scope.</param>
+    /// <param name="pullRequest">Pull request scope.</param>
+    /// <param name="cancellationToken">Cancellation.</param>
+    internal async Task<DuplicationsShowResponseDto> GetDuplicationsAsync(
+        string key,
+        string? branch = null,
+        string? pullRequest = null,
+        CancellationToken cancellationToken = default)
+    {
+        var url = SonarRequestBuilder.Api("duplications", "show")
+            .Query("key", SonarRequestBuilder.RequireComponentKey(key))
+            .Query("branch", branch)
+            .Query("pullRequest", pullRequest)
+            .Build();
+
+        return await GetAsync(url, SonarWireJsonContext.Default.DuplicationsShowResponseDto, cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    /// <summary>
     /// Asks SonarQube whether the credential it was sent is valid.
     /// </summary>
     /// <remarks>

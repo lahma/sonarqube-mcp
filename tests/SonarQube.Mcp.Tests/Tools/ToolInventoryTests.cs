@@ -43,6 +43,7 @@ public class ToolInventoryTests
         "bulkUpdateIssues",
         "getAnalysisStatus",
         "getComponentMeasures",
+        "getDuplications",
         "getFileCoverage",
         "getHotspot",
         "getIssue",
@@ -79,12 +80,12 @@ public class ToolInventoryTests
     ];
 
     [Test]
-    public void ExactlyTwentyFourToolsAreDeclaredAcrossTheFourToolClasses()
+    public void ExactlyTwentyFiveToolsAreDeclaredAcrossTheFourToolClasses()
     {
         Assert.That(ToolTestHost.ToolTypes.Count, Is.EqualTo(4));
         Assert.That(ToolTestHost.ToolMethods.Count, Is.EqualTo(ExpectedToolNames.Length));
         Assert.That(ToolTestHost.Tools.Count, Is.EqualTo(ExpectedToolNames.Length));
-        Assert.That(ExpectedToolNames.Length, Is.EqualTo(24));
+        Assert.That(ExpectedToolNames.Length, Is.EqualTo(25));
     }
 
     [Test]
@@ -125,6 +126,7 @@ public class ToolInventoryTests
     [TestCase("getMeasuresHistory", "Get measures history")]
     [TestCase("listMetrics", "List metrics")]
     [TestCase("getFileCoverage", "Get file coverage")]
+    [TestCase("getDuplications", "Get duplications")]
     [TestCase("transitionIssue", "Transition issue")]
     [TestCase("assignIssue", "Assign issue")]
     [TestCase("addIssueComment", "Add issue comment")]
@@ -139,7 +141,7 @@ public class ToolInventoryTests
     }
 
     /// <summary>
-    /// The nineteen read tools, whose whole annotation story is "changes nothing, same answer twice,
+    /// The twenty read tools, whose whole annotation story is "changes nothing, same answer twice,
     /// talks to a system outside this process". <c>destructiveHint</c> must be <b>absent</b>: the
     /// SDK omits it unless the attribute sets it, and a destructive hint on a read-only tool is
     /// noise in front of a decision <c>readOnlyHint</c> has already made.
@@ -169,6 +171,7 @@ public class ToolInventoryTests
     [TestCase("getMeasuresHistory")]
     [TestCase("listMetrics")]
     [TestCase("getFileCoverage")]
+    [TestCase("getDuplications")]
     public void ReadToolsAreReadOnlyIdempotentOpenWorldAndSayNothingAboutDestruction(string name)
     {
         var annotations = ToolTestHost.Find(name).ProtocolTool.Annotations;
