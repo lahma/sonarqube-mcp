@@ -1,0 +1,136 @@
+{
+  "recordedWith": "ModelContextProtocol.Extensions.Skills 2.4.0 on ModelContextProtocol 2.4.0, protocol 2026-07-28, 2026-11-28",
+  "discover": {
+    "supportedVersions": [
+      "2026-07-28"
+    ],
+    "capabilities": {
+      "resources": {
+        "listChanged": true
+      },
+      "tools": {
+        "listChanged": true
+      },
+      "extensions": {
+        "io.modelcontextprotocol/skills": {}
+      }
+    },
+    "instructions": "{instructions}",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "sonarqube-mcp",
+        "version": "{version}"
+      }
+    }
+  },
+  "skills/list": {
+    "skills": [
+      {
+        "uri": "skill://sonarqube-code-quality/SKILL.md",
+        "frontmatter": "{frontmatter}",
+        "resources": [
+          {
+            "uri": "skill://sonarqube-code-quality/SKILL.md",
+            "digest": "{digest}",
+            "size": "{size}"
+          }
+        ]
+      }
+    ],
+    "resultType": "complete",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "sonarqube-mcp",
+        "version": "{version}"
+      }
+    }
+  },
+  "skills/get": {
+    "skill": {
+      "uri": "skill://sonarqube-code-quality/SKILL.md",
+      "frontmatter": "{frontmatter}",
+      "resources": [
+        {
+          "uri": "skill://sonarqube-code-quality/SKILL.md",
+          "digest": "{digest}",
+          "size": "{size}"
+        }
+      ]
+    },
+    "resultType": "complete",
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "sonarqube-mcp",
+        "version": "{version}"
+      }
+    }
+  },
+  "resources/list": {
+    "resources": [
+      {
+        "name": "sonarqube-code-quality",
+        "uri": "skill://sonarqube-code-quality/SKILL.md",
+        "description": "{description}",
+        "mimeType": "text/markdown"
+      }
+    ],
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "sonarqube-mcp",
+        "version": "{version}"
+      }
+    }
+  },
+  "resources/read": {
+    "contents": [
+      {
+        "uri": "skill://sonarqube-code-quality/SKILL.md",
+        "mimeType": "text/markdown",
+        "text": "{text}"
+      }
+    ],
+    "ttlMs": 0,
+    "cacheScope": "private",
+    "resultType": "complete",
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "sonarqube-mcp",
+        "version": "{version}"
+      }
+    }
+  },
+  "skills/get unknown skill": {
+    "error": {
+      "code": -32602,
+      "message": "No skill is served at 'skill://unknown-skill/SKILL.md'."
+    },
+    "id": 6,
+    "jsonrpc": "2.0"
+  },
+  "resources/read unknown skill": {
+    "error": {
+      "code": -32602,
+      "message": "Unknown resource URI: 'skill://unknown-skill/SKILL.md'"
+    },
+    "id": 7,
+    "jsonrpc": "2.0"
+  },
+  "resources/read unknown file": {
+    "error": {
+      "code": -32602,
+      "message": "Unknown resource URI: 'skill://sonarqube-code-quality/references/unknown.md'"
+    },
+    "id": 8,
+    "jsonrpc": "2.0"
+  }
+}

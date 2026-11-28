@@ -83,7 +83,7 @@ to audit — treat that as a hard constraint, not a preference.
 | D31 | **The plugin writes to `CLAUDE_PLUGIN_OPTION_*`, never to the plain variable names.** A Claude Code plugin manifest substitutes `${user_config.KEY}` with the option's value, and an option the user never filled in resolves to the **empty string** rather than being omitted — so mapping one onto `SONARQUBE_TOKEN` sets that variable to `""` in the child process and *shadows* whatever the user's environment already said. `SonarQubeMcpOptions` therefore reads `CLAUDE_PLUGIN_OPTION_<NAME>` first, treating blank as absent, and falls back to `<NAME>`: a filled-in option wins, a blank one changes nothing. Do not "simplify" the manifest back to the plain names — `PluginManifestTests` fails if you do, and the runtime symptom is a `404 Project doesn't exist` on a project key that was correct (issue #1). The prefix is Claude Code's own convention for the same values, so nothing new is invented. The block's one entry that is not a placeholder, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"` (D34), takes the prefix too: a fixed value is never blank, so it cannot shadow anything, but under the prefix it is read first and so wins over the user's environment. `PluginManifestTests` names it as the only fixed setting and fails on any other literal, so no credential can become a value every install shares. |
 | D32 | **The SDK and the target framework stay on the LTS line until a measured gain says otherwise.** `global.json` pins the .NET 10 SDK and `TargetFramework` is `net10.0`, through .NET 11 (STS, released 2026-11-10). Measured on 2026-11-18, `net11.0` made the AOT binary 1.9% larger and no faster; it ends support on the same day as .NET 10 (2028-11-14); it raises the platform floor (macOS 15, x86-64-v2); and it would stop the `dnx` package starting where only .NET 10 is installed, because a tool only ever rolls forward. ModelContextProtocol has no `net11.0` build either. The SDK stays too: the .NET 11 SDK would bring back the `NuGet.Frameworks` pin (*Package budget changes*, 2026-11-18) for a compiler and analyzers nothing here uses yet. Move at .NET 12 LTS, when RID-specific AOT tool packages take the `dnx` channel off the user's runtime, or when a .NET 11 feature is actually needed. |
 | D33 | **A call's argument names must be the advertised ones, exactly, or the tool does not run.** The SDK binds arguments by exact name and ignores the rest, so a mis-cased required argument ended as its bare "An error occurred invoking 'getRule'." and a mis-cased optional one (`ProjectKey`, `PullRequest`) was dropped without a word, answering about the default project or the main branch — verified over stdio on ModelContextProtocol 2.2.0 and 2.4.0 alike. `ToolArgumentNames`, a call-tool filter registered in `McpServerSetup.AddServer`, checks every `tools/call` against the input schema `tools/list` published and answers a tool error (`isError`, so the model can retry) naming each unknown name with the one it most likely meant (the same name in another case, then the nearest within two edits, then the one name it is a prefix of), each required argument not passed, and the accepted names. A case-only mismatch is **refused, not bound**: the boundary keeps one spelling, and the refusal names it. |
-| D34 | **The shipped skill is also served over MCP, and the plugin turns that off.** Through `ModelContextProtocol.Extensions.Skills` (*Package budget changes*, 2026-11-28) the server declares the `io.modelcontextprotocol/skills` extension (SEP-2640) and the `resources` capability, answers `skills/list` and `skills/get`, and serves `skill://sonarqube-code-quality/SKILL.md` through `resources/read`. The file is `.claude/skills/sonarqube-code-quality/SKILL.md` itself, embedded from where it lives, so the repository still holds one copy and the binary serves the playbook written for its own tools. That reaches the users who install the server and nothing else — `dnx`, `claude mcp add`, an `.mcp.json`, VS Code: Claude Code loads MCP skills from v2.1.331, only over protocol 2026-07-28, and lists this one as `<server>:sonarqube-code-quality`; VS Code has them on by default since 1.147. `SONARQUBE_MCP_SKILLS=off` (or any false spelling `SONARQUBE_MCP_READ_ONLY` accepts; on by default, and an unrecognised value keeps it on, D12) registers none of it, so neither the extension nor `resources` is declared. The **Claude Code plugin sets it**, because the plugin installs the same file as a plugin skill and the client would otherwise list it twice — and keeps its own `skills` path, because MCP skills are not loaded by `claude -p`, the Agent SDK, Bedrock, Vertex or an API-key login, nor on a Team or Enterprise plan until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"`, under the prefix like the rest of its `env` block; D31 says why a fixed value needs none of that protection and takes the prefix anyway. The SDK marks the extension experimental (`MCPEXP005`); the warning is suppressed around its one call site, `ServedSkill`, so any other experimental API still fails the build. The cost is binary size, +13.5% on win-x64, almost none of it the extension's own code: registering a resource roots SDK resource machinery nothing reached before, and it is linked whether or not serving is on (*Package budget changes*, 2026-11-28). `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
+| D34 | **The shipped skill is also served over MCP, by hand, and the plugin turns that off.** The server declares the `io.modelcontextprotocol/skills` extension (SEP-2640) and the `resources` capability, answers `skills/list` and `skills/get` with raw request handlers, and serves `skill://sonarqube-code-quality/SKILL.md` through the core SDK's `resources/list` and `resources/read` handlers (`ServedSkill`); an unknown skill or file is -32602. The file is `.claude/skills/sonarqube-code-quality/SKILL.md` itself, embedded from where it lives, so the repository still holds one copy and the binary serves the playbook written for its own tools. That reaches the users who install the server and nothing else — `dnx`, `claude mcp add`, an `.mcp.json`, VS Code: Claude Code loads MCP skills from v2.1.331, only over protocol 2026-07-28, and lists this one as `<server>:sonarqube-code-quality`; VS Code has them on by default since 1.147. `SONARQUBE_MCP_SKILLS=off` (or any false spelling `SONARQUBE_MCP_READ_ONLY` accepts; on by default, and an unrecognised value keeps it on, D12) registers none of it, so neither the extension nor `resources` is declared. The **Claude Code plugin sets it**, because the plugin installs the same file as a plugin skill and the client would otherwise list it twice — and keeps its own `skills` path, because MCP skills are not loaded by `claude -p`, the Agent SDK, Bedrock, Vertex or an API-key login, nor on a Team or Enterprise plan until an admin enables them. The switch is the plugin's one fixed setting rather than a prompt, `CLAUDE_PLUGIN_OPTION_SONARQUBE_MCP_SKILLS: "off"`, under the prefix like the rest of its `env` block; D31 says why a fixed value needs none of that protection and takes the prefix anyway. **Not through the SDK's Skills package**, which served it first: the package registers its files through the SDK's function-based resource binding, and that path alone costs the Native AOT binary 2.3 MB, linked for every user whether or not the skill is served, where the hand-written server costs a few tens of KB (*Package budget changes*, 2026-11-28). Hand-written means owning the answers, so the package stays in the tests and keeps them honest: `ServedSkillOracleTests` holds every 2026-07-28 answer to the one the package gave, recorded before the switch — the single difference is `resources: {}` instead of `{"listChanged": true}`, because the list is one file that never changes — and its client, `SkillVerifier` and frontmatter reader check the rest. The frontmatter reader handles exactly the forms the shipped file uses and refuses anything else, so an edit that needs real YAML fails every test that starts the server instead of serving something a host reads differently. The raw request handlers are experimental (`MCPEXP002`); the warning is suppressed around their one use, so any other experimental API still fails the build. `SmokeTest` drives the 2026-07-28 path against the AOT binary (*Testing*). |
 
 Five tools that could plausibly exist do not, and the reasons are part of the design rather than an
 oversight. They are **v1.1 candidates**, not rejections:
@@ -519,14 +519,14 @@ Complete, as of the initial implementation. Versions are centrally pinned in
 - `src/SonarQube.Mcp`: `ModelContextProtocol` (pinned **exactly** `[2.4.0]`, because the AOT and
   serializer contract this server depends on — resolver chaining, schema generation, annotation
   defaults — is verified against that one version and a floating range would move it under a
-  release), `ModelContextProtocol.Extensions.Skills` (pinned exactly `[2.4.0]` with it, D34),
-  `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`. **Four, but
-  not the template's four**: `System.Security.Cryptography.ProtectedData` is deliberately absent,
-  because a static token read from the environment (D13) means there is no token cache, and no token
-  cache means nothing to encrypt at rest.
+  release), `Microsoft.Extensions.DependencyInjection`, `Microsoft.Extensions.Logging.Console`.
+  **Three, not the template's four**: `System.Security.Cryptography.ProtectedData` is deliberately
+  absent, because a static token read from the environment (D13) means there is no token cache, and
+  no token cache means nothing to encrypt at rest.
 - `tests/`: `NUnit` and `NUnit3TestAdapter`, whose Microsoft.Testing.Platform runner brings the
-  platform packages in transitively. No mocking or assertion libraries — use the hand-rolled
-  `StubHttpMessageHandler`.
+  platform packages in transitively, and `ModelContextProtocol.Extensions.Skills` (pinned exactly
+  `[2.4.0]` with the SDK), whose client and `SkillVerifier` check the skill the server serves by
+  hand (D34). No mocking or assertion libraries — use the hand-rolled `StubHttpMessageHandler`.
 - `build/`: `Fallout.Common` + `Fallout.Components` 10.5.0, and nothing pinned beside them (see
   *Package budget changes*). The build project opts out of CPM.
 
@@ -603,37 +603,37 @@ worth a package (and its own graph) in a project whose point is a dependency tre
 audit. The telemetry extension Microsoft.Testing.Platform brings in through the adapter is switched
 off by the `Test` target (`TESTINGPLATFORM_TELEMETRY_OPTOUT=1`), which costs nothing.
 
-**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]`, `src/SonarQube.Mcp` only (D34).**
-The MCP SDK's own implementation of the Skills extension (SEP-2640, Final), from the same
-organization and the same release as the SDK, under Apache-2.0. It declares
-`io.modelcontextprotocol/skills` and the `resources` capability, answers `skills/list` and
-`skills/get`, and serves a skill's files through `resources/read` with a manifest of SHA-256 digests
-and sizes that a host verifies before the skill reaches a model. Nothing already referenced does
-that: ModelContextProtocol 2.4.0 serves resources but has neither skills method, and hand-rolling
-them would re-implement the manifest, the frontmatter reading and the URI rules a host checks, and
-on the SDK's experimental extensibility API in any case. Its one dependency is
-`ModelContextProtocol [2.4.0]`, so it is pinned exactly too and the two move together; it is 145 KB,
-`IsAotCompatible` and `IsTrimmable`. The restore graphs grow by that one package and nothing else:
-22 to 23 for the server project (`obj/project.assets.json`, the host RID's ILCompiler and ILLink
-packs included), 30 to 31 for the tests, which reference no new package and reach the extension's
-client half through the server project. The cost is in the binary, not the graph: win-x64 Native AOT
-from 20,312,576 to 23,052,288 bytes (+2,739,712, +13.5%). An ILC map diff puts the package's own code
-at 120 KB. The rest is SDK and BCL code nothing reached before: Regex, about 230 KB with its
-`SearchValues`; `System.ComponentModel.TypeConverter`, about 70 KB, and 340 KB more of reflection
-metadata and invoke maps, for the SDK's function-based resource binding; and a long tail of generic
-instantiations and JSON metadata for the extension's types. It is linked in whether or not
-`SONARQUBE_MCP_SKILLS` turns serving off, since the trimmer cannot see an environment variable.
-Three probe builds of main place it. With the package referenced and nothing registered, the binary
-is byte-identical to main. One plain resource through `McpServerResource.Create` and no package adds
-2,296,832 bytes. The same resource through the raw `WithListResourcesHandler` and
-`WithReadResourceHandler` adds 1,536. So the cost is the SDK's function-based resource path, which
-the extension uses, not resources as such.
-Spawn to the `tools/list` answer moved from a median of 91 ms to 96–100 ms (two runs of 12
-alternating rounds, same machine); the same new binary with serving off is at 92 ms, so the start-up
-cost is registering the skill, not the size. `tools/list` is unchanged at 59,660 bytes on 2025-06-18,
-and is 59,807 on 2026-07-28, which adds its cache fields and `_meta`; `initialize` grows by the two
-capabilities, 84 bytes. The extension is experimental (`MCPEXP005`), so a later SDK release may
-change it, which the exact pin already makes a deliberate step.
+**2026-11-28 — `ModelContextProtocol.Extensions.Skills` `[2.4.0]`, `tests/` only (D34).** The MCP
+SDK's own implementation of the Skills extension (SEP-2640, Final), from the same organization and
+the same release as the SDK, under Apache-2.0; its one dependency is `ModelContextProtocol [2.4.0]`,
+so it is pinned exactly too and the two move together. The server first served the skill through it.
+It now serves the skill by hand (`ServedSkill`), and the package checks that server in the tests:
+its client (`ListSkillsAsync`, `GetSkillAsync`, `ReadSkillResourceAsync`), its `SkillVerifier`
+and its frontmatter reader, plus the oracle of answers recorded from it (`ServedSkillOracle.json`).
+
+It is not in `src/` because of what it cost there, all measured on win-x64 Native AOT:
+
+- **Served through the package**, the binary went from 20,312,576 to 23,052,288 bytes against
+  `dae26fd` (+2,739,712, +13.5%). An ILC map diff puts the package's own code at 120 KB. The rest is
+  SDK and BCL code nothing reached before: Regex, about 230 KB with its `SearchValues`;
+  `System.ComponentModel.TypeConverter`, about 70 KB; 340 KB of reflection metadata and invoke
+  maps; and a long tail of generic instantiations. It was linked in even with serving off, because
+  the trimmer cannot see an environment variable.
+- **Three probe builds of main placed it.** With the package referenced and nothing registered, the
+  binary is byte-identical to main. One plain resource through `McpServerResource.Create` and no
+  package adds 2,296,832 bytes. The same resource through the core SDK's `WithListResourcesHandler`
+  and `WithReadResourceHandler` adds 1,536. The cost is the SDK's function-based resource binding,
+  with its URI-template matching and parameter conversion, which the package uses for every file
+  it serves — not resources as such.
+- **Served by hand**, through those plain handlers and two raw request handlers, the binary goes from
+  20,340,224 to 20,379,136 bytes against `5b4ebd6` (+38,912, +0.19%). bitbucket-mcp measured
+  +34,304 for the same shape.
+
+Start-up is unchanged within noise: spawn to the `tools/list` answer has a median of 95.5 ms on
+main and 96.3 ms hand-written (12 alternating rounds, same machine). `tools/list` is unchanged on
+2025-06-18 at 60,582 bytes, and is 60,729 on 2026-07-28, which adds its cache fields and `_meta`;
+`initialize` grows by the two capabilities, 66 bytes. The restore graphs are 22 packages for the
+server, unchanged, and 31 for the tests, up from 30.
 
 The trusted-publishing exchange (D17) uses `Fallout.Common.Utilities.Net`, which arrives with
 `Fallout.Common` as a transitive dependency — no new `PackageReference` anywhere, and
@@ -785,11 +785,15 @@ or by scanning the source tree. Do not delete one to make a change pass:
   suggestion, and it serves the production registration (`McpServerSetup.AddServer`) over in-memory
   pipes to a real `McpClient`: the one test that goes through `tools/call`, and the only proof the
   filter is registered at all.
-- **The binary serves the repository's skill, byte for byte (D34).** `ServedSkillTests` reads it the
-  way a host does, over the production registration on 2026-07-28 — `skills/list`, `skills/get`,
-  `resources/read` and the SDK's `SkillVerifier` — and holds its name, description, digest, size
-  and bytes to the repository file. With `SONARQUBE_MCP_SKILLS=off` neither the extension nor
-  `resources` is declared, and a raw `skills/list` is a method-not-found.
+- **The binary serves the repository's skill, byte for byte, as the Skills package did (D34).**
+  `ServedSkillTests` reads it the way a host does, through the Skills package's client over the
+  production registration on 2026-07-28 — `skills/list`, `skills/get`, `resources/read` and
+  `SkillVerifier` — and holds its name, description, digest, size and bytes to the repository file,
+  and the served frontmatter to the package's own reader. `ServedSkillOracleTests` sends raw
+  requests and holds every answer, errors included, to `ServedSkillOracle.json`, recorded from the
+  package build before the switch; do not re-record it from the hand-written server, which would make
+  it agree with itself. With `SONARQUBE_MCP_SKILLS=off` neither the extension nor `resources` is
+  declared, and a raw `skills/list` is a method-not-found.
 - **The tool package names the runtimes the release builds.** `ToolPackageTests` holds the csproj's
   `ToolPackageRuntimeIdentifiers` (without `any`) equal to `release.yml`'s matrix, requires the `any`
   fallback, and checks that every leg uploads its package under the `tool-package-` name the publish

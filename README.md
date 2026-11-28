@@ -8,13 +8,11 @@ issue triage and aggregation, security hotspots, measures, per-line coverage and
 plus five gated write tools for transitioning, assigning, commenting on and reviewing findings. It is written in C# on .NET 10 and
 ships as a Native AOT binary per platform — one self-contained executable, nothing to install,
 starting in roughly ten milliseconds. The point of the project is a supply chain one person can
-actually audit: the whole runtime dependency tree is four packages, all from Microsoft or the
+actually audit: the whole runtime dependency tree is three packages, all from Microsoft or the
 official MCP organisation —
-[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) and its
-[`ModelContextProtocol.Extensions.Skills`](https://www.nuget.org/packages/ModelContextProtocol.Extensions.Skills)
-(both pinned exactly to 2.4.0), `Microsoft.Extensions.DependencyInjection` and
-`Microsoft.Extensions.Logging.Console`. Set `SONARQUBE_MCP_READ_ONLY=1` and the five write tools are
-not registered at all. MIT licensed.
+[`ModelContextProtocol`](https://www.nuget.org/packages/ModelContextProtocol) (pinned exactly to
+2.4.0), `Microsoft.Extensions.DependencyInjection` and `Microsoft.Extensions.Logging.Console`. Set
+`SONARQUBE_MCP_READ_ONLY=1` and the five write tools are not registered at all. MIT licensed.
 
 SonarQube Server — the self-hosted and Data Center editions — is explicitly out of scope.
 

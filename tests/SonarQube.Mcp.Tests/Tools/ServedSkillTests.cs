@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Nodes;
 
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
@@ -150,6 +151,35 @@ public class ServedSkillTests
 
         Assert.That(refusal?.ErrorCode, Is.EqualTo(McpErrorCode.MethodNotFound));
     }
+
+    /// <summary>
+    /// A host re-reads SKILL.md and compares its frontmatter with the entry's, field for field. The
+    /// server's reader handles only what the file uses, so it is held to the Skills package's own.
+    /// </summary>
+    [Test]
+    public async Task TheServedFrontmatterIsTheOneTheSkillsPackageReads()
+    {
+        var bytes = await File.ReadAllBytesAsync(AgentSkillTests.SkillFile(), CancellationToken);
+        var package = McpServerSkillPackage.Create([new McpServerSkillFile { Path = "SKILL.md", Content = bytes }]);
+
+        Assert.That(
+            JsonNode.DeepEquals(ServedSkill.ReadFrontmatter(Encoding.UTF8.GetString(bytes)), package.Skill.ProtocolSkill!.Frontmatter),
+            Is.True);
+    }
+
+    /// <summary>
+    /// The reader refuses every form it does not read, rather than reading it differently from YAML: an
+    /// edit that needs a real YAML reader fails here and at every server start, never silently.
+    /// </summary>
+    [TestCase("---\nname: \"quoted\"\n---\n", Description = "a quoted scalar")]
+    [TestCase("---\nname: x # comment\n---\n", Description = "a comment")]
+    [TestCase("---\ndescription: >-\n  one\n    more indented\n---\n", Description = "a more-indented line, which YAML keeps apart")]
+    [TestCase("---\ndescription: >-\n\n---\n", Description = "an empty folded block")]
+    [TestCase("---\r\nname: x\r\n---\r\n", Description = "CRLF line endings")]
+    [TestCase("---\nName: x\n---\n", Description = "a key that is not a plain lowercase name")]
+    [TestCase("---\nname: x\n", Description = "no closing delimiter")]
+    public void TheFrontmatterReaderRefusesWhatItDoesNotRead(string text) =>
+        Assert.Throws<InvalidOperationException>(() => ServedSkill.ReadFrontmatter(text));
 
     private static CancellationToken CancellationToken => TestContext.CurrentContext.CancellationToken;
 
