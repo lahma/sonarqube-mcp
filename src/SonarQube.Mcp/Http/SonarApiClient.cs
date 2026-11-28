@@ -86,6 +86,12 @@ internal sealed class SonarApiClient : IDisposable
     private readonly TimeProvider _timeProvider;
 
     /// <summary>
+    /// <c>SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS</c>, the deadline of one request from its send to the last
+    /// byte of its answer (C22, <see cref="ExchangeAsync{T}"/>).
+    /// </summary>
+    private readonly TimeSpan _requestTimeout;
+
+    /// <summary>
     /// The production constructor: builds its own transport. This is the one the container binds —
     /// the test constructor below cannot be satisfied from the service collection because
     /// <see cref="HttpMessageHandler"/> is not registered.
@@ -132,6 +138,7 @@ internal sealed class SonarApiClient : IDisposable
         _credential = credential;
         _logger = loggerFactory.CreateLogger<SonarApiClient>();
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _requestTimeout = TimeSpan.FromSeconds(options.HttpTimeoutSeconds);
 
         var retry = new RetryHandler(loggerFactory.CreateLogger<RetryHandler>(), timeProvider)
         {
@@ -146,7 +153,10 @@ internal sealed class SonarApiClient : IDisposable
         _httpClient = new HttpClient(authentication, disposeHandler: true)
         {
             BaseAddress = baseAddress ?? options.BaseUrl,
-            Timeout = TimeSpan.FromSeconds(options.HttpTimeoutSeconds),
+
+            // Off, because its clock stops at the headers: ExchangeAsync's deadline is the request
+            // timeout, over the body too, and a second clock of the same length would only race it.
+            Timeout = Timeout.InfiniteTimeSpan,
         };
 
         _httpClient.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
@@ -1111,25 +1121,76 @@ internal sealed class SonarApiClient : IDisposable
             .ConfigureAwait(false);
     }
 
-    private async Task<T> SendJsonAsync<T>(
+    private Task<T> SendJsonAsync<T>(
         HttpRequestMessage request,
         JsonTypeInfo<T> typeInfo,
+        CancellationToken cancellationToken) =>
+        ExchangeAsync(
+            request,
+            (response, retryAttempts, token) => ReadJsonAsync(response, typeInfo, retryAttempts, token),
+            cancellationToken);
+
+    private async Task SendNoContentAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+        _ = await ExchangeAsync(request, static (_, _, _) => Task.FromResult(true), cancellationToken).ConfigureAwait(false);
+
+    /// <summary>
+    /// Sends a request and reads its answer under one deadline, <see cref="_requestTimeout"/> from the
+    /// moment it is sent (C22).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="HttpClient.Timeout"/> cannot be that deadline. Under
+    /// <see cref="HttpCompletionOption.ResponseHeadersRead"/> its clock stops once the headers arrive,
+    /// and the body — the deserialiser's read of a success, the error snippet of a failure — was read
+    /// under the caller's token alone, so a connection that stalled part way through an answer held the
+    /// call for as long as it stayed open. The deadline here covers the send and every read of the body,
+    /// so the client's own timeout is off rather than left to race it.
+    /// </para>
+    /// <para>
+    /// It spans every attempt <see cref="RetryHandler"/> makes and every backoff between them, as
+    /// <see cref="HttpClient.Timeout"/> did: the handler runs inside the send and never reads a body, so
+    /// the retries keep exactly the room they had. A deadline per attempt would multiply the longest
+    /// call by <see cref="RetryHandler.MaxAttempts"/> and make the timeout error's "did not answer
+    /// within" untrue.
+    /// </para>
+    /// <para>
+    /// A deadline that runs out surfaces in the shape <see cref="HttpClient"/> gives its own timeout
+    /// (C20): a <see cref="TaskCanceledException"/> around a <see cref="TimeoutException"/>, with the
+    /// caller's token not cancelled, so <c>ToolErrors.IsTimeout</c> and <c>FollowUpFailure</c> read it
+    /// as they always have. The caller's own cancellation passes through as it is, even when it raced
+    /// the deadline.
+    /// </para>
+    /// </remarks>
+    /// <param name="request">The request, sent once and retried only by <see cref="RetryHandler"/>.</param>
+    /// <param name="readAsync">Reads a successful answer's body, if it has one: given the response, the retries it cost and the deadline's token.</param>
+    /// <param name="cancellationToken">The caller's token.</param>
+    private async Task<T> ExchangeAsync<T>(
+        HttpRequestMessage request,
+        Func<HttpResponseMessage, int, CancellationToken, Task<T>> readAsync,
         CancellationToken cancellationToken)
     {
-        var attempts = new RetryAttemptCounter();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_requestTimeout);
 
-        using var response = await SendAsync(request, attempts, cancellationToken).ConfigureAwait(false);
-        await ThrowIfNotSuccessAsync(response, attempts.Value, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            var attempts = new RetryAttemptCounter();
 
-        return await ReadJsonAsync(response, typeInfo, attempts.Value, cancellationToken).ConfigureAwait(false);
-    }
+            using var response = await SendAsync(request, attempts, deadline.Token).ConfigureAwait(false);
+            await ThrowIfNotSuccessAsync(response, attempts.Value, deadline.Token).ConfigureAwait(false);
 
-    private async Task SendNoContentAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-    {
-        var attempts = new RetryAttemptCounter();
+            return await readAsync(response, attempts.Value, deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException cancelled)
+            when (deadline.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            var message = string.Create(
+                CultureInfo.InvariantCulture,
+                $"SonarQube Cloud did not finish answering within {_options.HttpTimeoutSeconds} seconds, the " +
+                $"request timeout SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS sets.");
 
-        using var response = await SendAsync(request, attempts, cancellationToken).ConfigureAwait(false);
-        await ThrowIfNotSuccessAsync(response, attempts.Value, cancellationToken).ConfigureAwait(false);
+            throw new TaskCanceledException(message, new TimeoutException(message, cancelled), deadline.Token);
+        }
     }
 
     private static async Task<T> ReadJsonAsync<T>(

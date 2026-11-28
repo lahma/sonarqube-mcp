@@ -449,14 +449,30 @@ from the fixture manifest.
   this token cannot read it", and the error message says both.
 - **`hotspots/change_status` answers 204 with no body.** Nothing to deserialise;
   `setHotspotStatus` re-reads through `hotspots/show` and reports what SonarQube stored.
-- **C20 — a request timeout arrives as a cancellation.** `HttpClient.Timeout`
-  (`SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS`, default 100) fires as a `TaskCanceledException` — on .NET 10
-  stamped with a cancelled token of the client's own — around a `TimeoutException`, so a funnel that
-  rethrows every cancellation tells the caller it cancelled a call it was still waiting on.
-  `ToolErrors.IsTimeout` is the one rule — a `TimeoutException` inside, and the caller's token not
+- **C20 — a request timeout arrives as a cancellation.** `HttpClient.Timeout` fires as a
+  `TaskCanceledException` — on .NET 10 stamped with a cancelled token of the client's own — around a
+  `TimeoutException`, and `SonarApiClient`'s request deadline (`SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS`,
+  default 100, C22) is rethrown in the same shape, so a funnel that rethrows every cancellation tells
+  the caller it cancelled a call it was still waiting on. `ToolErrors.IsTimeout` is the one rule — a `TimeoutException` inside, and the caller's token not
   cancelled — that `ToolErrors.ExecuteAsync` turns into the timeout error, and that `FollowUpFailure`
   counts among the failures to answer a follow-up request survives (D38), such as one missed poll of
   `waitForAnalysis`.
+- **C22 — `HttpClient.Timeout` stops counting at the headers.** `SonarApiClient` sends with
+  `HttpCompletionOption.ResponseHeadersRead`, so a large page streams into the deserialiser, and under
+  it `HttpClient`'s clock stops once the headers arrive (`HttpClient.SendAsync`, dotnet/runtime
+  release/10.0). The body was then read under the caller's token alone, so a connection that stalled
+  part way through an answer held the call for as long as it stayed open: a synchronous call until the
+  client gave up, a task-mode `waitForAnalysis` poll until the task's time-to-live. Verified
+  2026-11-28: under a 1 s timeout a body stalled after its first bytes was still being read 20 s later.
+  `HttpClient.Timeout` is therefore off, and `SonarApiClient.ExchangeAsync` bounds each request with
+  one linked `CancellationTokenSource` armed for `SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS`, over the send
+  and every read of the body — the deserialiser's of a success, the error snippet's of a failure. It
+  spans every `RetryHandler` attempt and backoff, as `HttpClient.Timeout` did, because the handler
+  runs inside the send and never reads a body; a deadline per attempt would multiply the longest call
+  by four and make the timeout error's "did not answer within" untrue. A deadline that runs out is
+  rethrown in C20's shape, so `ToolErrors.IsTimeout` and `FollowUpFailure` (one missed poll) read it
+  unchanged, and the caller's own cancellation passes through as it is, even when it raced the
+  deadline.
 - **429 carries no rate-limit headers and SonarQube Cloud publishes no limits.** Back off blind and
   say so — the error quotes `Retry-After` when there is one and otherwise says to wait about a
   minute and cut the request rate.

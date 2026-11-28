@@ -50,6 +50,9 @@ public class WaitForAnalysisTests
     /// <summary>What the script answers with in place of a response, for a read that timed out.</summary>
     private const string TimedOut = "<the request timed out>";
 
+    /// <summary>What the script answers with in place of a response, for one whose body stalls after its headers.</summary>
+    private const string Stalled = "<the body stalls>";
+
     /// <summary>When every wait in this class starts: <see cref="ManualTimeProvider"/>'s epoch.</summary>
     private const string BeforeTheWait = "2026-08-11T11:00:00+0000";
 
@@ -463,6 +466,39 @@ public class WaitForAnalysisTests
         Assert.That(log.Messages[0], Does.StartWith("Warning: ").Using(StringComparison.Ordinal));
         Assert.That(log.Messages[0], Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
         Assert.That(log.Messages[0], Contains.Substring("reading again on the next poll").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// C22: a poll whose answer stalls after its headers is a read SonarQube did not answer in time,
+    /// and so one missed poll, rather than a wait that hangs until the client or the task's
+    /// time-to-live gives up. The bound is the request timeout, a second here.
+    /// </summary>
+    [Test]
+    public async Task APollWhoseBodyStallsIsOneMissedPoll()
+    {
+        using var handler = Sonar(tasks: [Stalled, Tasks()], scope: [Branches(Sha)]);
+        using var client = TestClient.Create(handler, options: ToolTestHost.CreateOptions() with { HttpTimeoutSeconds = 1 });
+        var clock = new ManualTimeProvider(advanceOnDelay: true);
+        var log = new RecordingLoggerFactory();
+
+        AnalysisWaitResult result;
+
+        try
+        {
+            ToolErrors.UseLoggerFactory(log);
+            result = await WaitAsync(client, clock, Sha).WaitAsync(TimeSpan.FromSeconds(20), Token);
+        }
+        finally
+        {
+            ToolErrors.UseLoggerFactory(NullLoggerFactory.Instance);
+        }
+
+        Assert.That(result.Outcome, Is.EqualTo("ANALYSED"));
+        Assert.That(result.WaitedSeconds, Is.EqualTo(10));
+        Assert.That(clock.Delays, Is.EqualTo(new[] { TimeSpan.FromSeconds(10) }));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(2));
+        Assert.That(log.Messages, Has.Exactly(1).Items);
+        Assert.That(log.Messages[0], Contains.Substring(ReadFailures.Reason(ReadFailure.TimedOut)).Using(StringComparison.Ordinal));
     }
 
     /// <summary>A look is two reads, and the second going unanswered is as much a missed poll as the first.</summary>
@@ -913,7 +949,8 @@ public class WaitForAnalysisTests
     /// <summary>
     /// SonarQube, scripted per endpoint: each read takes the next answer in its endpoint's list, and
     /// the last answer repeats. <see cref="TimedOut"/> in place of an answer throws what
-    /// <see cref="HttpClient"/> throws when its timeout fires, and <see cref="Failing"/>'s answers fail
+    /// <see cref="HttpClient"/> throws when its timeout fires, <see cref="Stalled"/> answers with headers
+    /// and a body that stalls after its first bytes, and <see cref="Failing"/>'s answers fail
     /// the read the way a <see cref="ReadFailure"/> does. The quality gate is the pull request
     /// fixture's unless <paramref name="gate"/> scripts it.
     /// </summary>
@@ -951,6 +988,7 @@ public class WaitForAnalysisTests
             return answer switch
             {
                 TimedOut => throw ReadFailures.Timeout(),
+                Stalled => new StallingBody().Respond(HttpStatusCode.OK),
                 ProtocolFailure => throw new McpProtocolException("the server refused", McpErrorCode.InternalError),
                 _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, answer),
             };
