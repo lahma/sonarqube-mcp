@@ -3,8 +3,8 @@
 <!-- mcp-name: io.github.lahma/sonarqube-mcp -->
 
 A [Model Context Protocol](https://modelcontextprotocol.io) server for **SonarQube Cloud**, covering
-the surface a coding agent actually uses in twenty-four tools: quality gates, analysis status and the wait for it,
-issue triage and aggregation, security hotspots, measures, per-line coverage and rule explanations,
+the surface a coding agent actually uses in twenty-five tools: quality gates, analysis status and the wait for it,
+issue triage and aggregation, security hotspots, measures, per-line coverage, duplications and rule explanations,
 plus five gated write tools for transitioning, assigning, commenting on and reviewing findings. It is written in C# on .NET 10 and
 ships as a Native AOT binary per platform — one self-contained executable, nothing to install,
 starting in roughly ten milliseconds. The point of the project is a supply chain one person can
@@ -41,6 +41,7 @@ SonarQube Server — the self-hosted and Data Center editions — is explicitly 
 | `getMeasuresHistory` | One time series per metric over the analysis history: whether something is getting better or worse, rather than what it is now. | read-only, idempotent |
 | `listMetrics` | The metric catalogue with what each key measures and whether higher is better. Call it instead of guessing a key — a key that does not exist is a silently missing measure, not an error. | read-only, idempotent |
 | `getFileCoverage` | One file's per-line coverage: the lines tests never executed, the partially covered ones, the new-code lines and the duplicated ones. `lines` adds hit and branch counts only where those lists cannot say them. The source text is deliberately not returned. | read-only, idempotent |
+| `getDuplications` | What one file's duplicated code repeats: each duplication's `blocks` in this file and its `copies` elsewhere, by path and line range — the other half of `duplicatedLines`, and what a failing duplicated-lines condition asks to factor out. At most 100 copies are listed; `moreCopies` counts the rest. | read-only, idempotent |
 | `transitionIssue` | Applies a triage transition — `accept`, `confirm`, `falsepositive`, `reopen`, `resolve`, `unconfirm` — with an optional comment. Reversible and recorded in the issue's changelog. | write, **not** destructive |
 | `assignIssue` | Assigns an issue to a login, or clears the assignee. `__me__` assigns to the token's own account. | write, **not** destructive, idempotent |
 | `addIssueComment` | Posts a comment on an issue. Two calls make two comments. | write, **not** destructive |
@@ -289,10 +290,11 @@ repository name.
 ## Environment variables
 
 Configuration is environment variables only; there are no config files and no configuration
-providers. Every value is read once at startup, and a malformed or out-of-range value falls back
-to the documented default rather than failing the process (in server mode there would be nowhere
-to report it — stdout is the protocol channel). `sonarqube-mcp status` prints the same list, and is
-the authority when this table and the binary disagree.
+providers. Every value is read once at startup. A malformed or out-of-range value falls back to the
+documented default rather than failing the process, and the server says so twice — in a warning on
+stderr and in `sonarqube-mcp status` — naming the variable, the value it ignored and the one it
+uses instead. `sonarqube-mcp status` prints the same list as this table, and is the authority when
+the two disagree.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -300,7 +302,7 @@ the authority when this table and the binary disagree.
 | `SONARQUBE_ORG` | — | Organization key — the last segment of `sonarcloud.io/organizations/{key}`. Required by `listProjects` and `getRule` only. |
 | `SONARQUBE_URL` | `https://sonarcloud.io` | Base URL. Only `sonarcloud.io` and `sonarqube.us` over `https` are accepted; anything else is ignored with a warning on stderr. |
 | `SONARQUBE_MCP_DEFAULT_PROJECT` | — | Default for the `projectKey` tool argument. The `id` in a project URL, not the repository name. |
-| `SONARQUBE_MCP_READ_ONLY` | `0` | `1` registers only the nineteen read tools; the five write tools are absent from `tools/list`. Accepts `1/true/yes/on` and `0/false/no/off`. |
+| `SONARQUBE_MCP_READ_ONLY` | `0` | `1` registers only the twenty read tools; the five write tools are absent from `tools/list`. Accepts `1/true/yes/on` and `0/false/no/off`. |
 | `SONARQUBE_MCP_SKILLS` | `on` | `off` stops serving the [shipped skill](#agent-skill) over MCP: neither the skills extension nor the `resources` capability is declared. Accepts the same spellings as `SONARQUBE_MCP_READ_ONLY`; the plugin sets it. |
 | `SONARQUBE_MCP_LOG_LEVEL` | `Information` | Minimum level for the stderr logger: `Trace`, `Debug`, `Information`, `Warning`, `Error`, `Critical`, `None`. |
 | `SONARQUBE_MCP_MAX_PAGE_SIZE` | `100` | Ceiling on a tool's `pageSize`, 1–500. 500 is the API's own hard limit. |
@@ -380,13 +382,17 @@ Triaging a pull request whose gate has gone red, end to end:
    to do this at all, set `SONARQUBE_MCP_READ_ONLY=1` and the five write tools are never registered
    — not refused when called, absent from `tools/list` entirely.
 
-Two more passes worth knowing, both described in full in the shipped skill:
+Three more passes worth knowing, all described in full in the shipped skill:
 
 - **Coverage.** `listComponentMeasures` with `sortByMetric: "uncovered_lines"` ranks the biggest gaps
   first. Ranking by `"coverage"` instead needs `ascending: true` — the default order is largest-first,
   and the largest coverage is the *best*-covered file. `getFileCoverage` on whichever file comes out
   on top returns the actual line numbers tests never executed. That is the actionable form of
   "coverage is too low".
+- **Duplication.** `listComponentMeasures` with `sortByMetric: "duplicated_lines"` ranks the files
+  with the most duplicated lines — on a pull request, among the files it changed — and
+  `getDuplications` on one of them says what each block repeats and where, which is what a failing
+  duplicated-lines condition asks to factor out.
 - **Security hotspots.** `searchHotspots` with `status: "TO_REVIEW"`, `getHotspot` for the risk
   description and `canChangeStatus`, then `setHotspotStatus` with `REVIEWED` plus `SAFE` or `FIXED`
   and a justification comment — and `searchIssues` with `tags: "former-hotspot"` for the hotspots
@@ -535,6 +541,11 @@ not 403 — when the token lacks the *See Source Code* permission on the project
 either a wrong component key or a missing permission. Confirm the key with `listComponents`; if the
 key is right, the permission is the problem.
 
+**404 for a file on a pull request.** SonarQube Cloud keeps a pull request's analysis to the files it
+changed, so a measure, coverage or duplication read of any other file under `pullRequest` answers
+`Component '…' of pull request '…' not found` — the same words as for a pull request that was never
+analysed. Read the file without `pullRequest`, or check `listPullRequests`.
+
 **403 on a write.** The token is valid and the account lacks the permission. Transitioning,
 assigning and commenting need *Administer Issues*; a hotspot review needs *Administer Security
 Hotspots*. `getHotspot` reports `canChangeStatus` before you try. Ask a project administrator, or
@@ -545,6 +556,12 @@ headers, so there is no number to read. The client already retries with exponent
 honours `Retry-After`; a 429 that reaches you survived that. Wait about a minute and cut the request
 rate: a smaller `pageSize`, fewer `metricKeys` per call, and a narrower `searchIssues` filter
 instead of paging through everything.
+
+**"SonarQube Cloud could not be reached".** No answer arrived at all: the host did not resolve, the
+connection was refused or reset, TLS failed, or a proxy stood in the way. The message names the host
+and quotes what the transport said. The client has already retried, so try again later; if it keeps
+failing, check that the machine running the server reaches that host, and the `HTTPS_PROXY` and
+`NO_PROXY` the server is launched with (see [Environment variables](#environment-variables)).
 
 **A measure you asked for is not in the result.** It is in `missingMetrics`. SonarQube silently omits
 a metric it has no data for, so absent means *not measured* — never zero. Check the key against

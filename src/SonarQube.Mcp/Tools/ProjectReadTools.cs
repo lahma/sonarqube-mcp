@@ -339,11 +339,24 @@ internal sealed class ProjectReadTools
                 .WaitAsync(client, project, scope, sha, bound, timeProvider, cancellationToken)
                 .ConfigureAwait(false);
 
-            var gate = outcome.State == AnalysisWait.Analysed
-                ? await ReadQualityGateAsync(client, options, project, scope, cancellationToken).ConfigureAwait(false)
-                : null;
+            QualityGateResult? gate = null;
+            string? gateUnread = null;
 
-            return ResultMapper.WaitedAnalysis(outcome, sha, project, scope, gate, options.BaseUrlText);
+            if (outcome.State == AnalysisWait.Analysed)
+            {
+                try
+                {
+                    gate = await ReadQualityGateAsync(client, options, project, scope, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception failure) when (FollowUpFailure.IsUnreadableExtra(failure, cancellationToken))
+                {
+                    // D38: the finished wait is the answer, possibly after many minutes, and the gate an
+                    // extra beside it that getQualityGateStatus reads on its own.
+                    gateUnread = FollowUpFailure.Describe(failure);
+                }
+            }
+
+            return ResultMapper.WaitedAnalysis(outcome, sha, project, scope, gate, options.BaseUrlText, gateUnread);
         }, cancellationToken).ConfigureAwait(false);
     }
 

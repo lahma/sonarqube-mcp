@@ -10,7 +10,7 @@ namespace SonarQube.Mcp.Tools;
 
 /// <summary>
 /// The numbers: measures for a component, measures across a subtree, their history, the metric
-/// catalogue, and per-line coverage.
+/// catalogue, per-line coverage, and where a file's duplicated code is repeated.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -73,7 +73,7 @@ internal sealed class MeasureReadTools
         var metrics = ToolDefaults.RequireMetricKeys(metricKeys, ToolDefaults.MaxComponentMetricKeys);
         var scope = ToolDefaults.ResolveScope(branch, pullRequest);
 
-        var context = new ToolCallContext("getComponentMeasures", project, componentKey);
+        var context = new ToolCallContext("getComponentMeasures", project, componentKey, PullRequest: scope.PullRequest);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -149,7 +149,8 @@ internal sealed class MeasureReadTools
         // page as a statement about one metric rather than about all of them.
         var rankBy = string.IsNullOrWhiteSpace(sortByMetric) ? null : sortByMetric.Trim();
 
-        var context = new ToolCallContext("listComponentMeasures", project, componentKey);
+        var context = new ToolCallContext(
+            "listComponentMeasures", project, componentKey, PullRequest: analysisScope.PullRequest);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -222,7 +223,7 @@ internal sealed class MeasureReadTools
         var scope = ToolDefaults.ResolveScope(branch, pullRequest);
         var paging = ToolDefaults.ResolvePaging(page, pageSize, options);
 
-        var context = new ToolCallContext("getMeasuresHistory", project, componentKey);
+        var context = new ToolCallContext("getMeasuresHistory", project, componentKey, PullRequest: scope.PullRequest);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -325,7 +326,7 @@ internal sealed class MeasureReadTools
         var range = ToolDefaults.ResolveLineRange(from, to, options);
         var scope = ToolDefaults.ResolveScope(branch, pullRequest);
 
-        var context = new ToolCallContext("getFileCoverage", project, componentKey);
+        var context = new ToolCallContext("getFileCoverage", project, componentKey, PullRequest: scope.PullRequest);
 
         return await ToolErrors.ExecuteAsync(context, async () =>
         {
@@ -347,6 +348,55 @@ internal sealed class MeasureReadTools
                 onlyUncovered,
                 scope,
                 options.BaseUrlText);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    [McpServerTool(
+        Name = "getDuplications",
+        Title = "Get duplications",
+        ReadOnly = true,
+        Idempotent = true,
+        OpenWorld = true,
+        UseStructuredContent = true)]
+    [Description(
+        "Reads where one file's duplicated code is repeated, which getFileCoverage's duplicatedLines does not " +
+        "say: what to factor out when a duplicated-lines gate condition fails. Each duplication is code " +
+        "SonarQube found more than once: blocks are this file's line ranges (from-to, inclusive; two or more " +
+        "when the file repeats itself), copies the same code in other files, by path. Read both sides from " +
+        "disk. An empty list means SonarQube found no duplication in this file. On a pull request only the " +
+        "files it changed have duplication data, and any other file is a 404. At most 100 copies are listed; " +
+        "moreCopies counts the rest.")]
+    public static async Task<DuplicationsResult> GetDuplicationsAsync(
+        SonarApiClient client,
+        SonarQubeMcpOptions options,
+        [Description("File to read: " + ParameterDescriptions.ComponentForms + ".")]
+        string component,
+        [Description(ParameterDescriptions.ProjectKey)]
+        string? projectKey = null,
+        [Description(ParameterDescriptions.Branch)]
+        string? branch = null,
+        [Description(ParameterDescriptions.PullRequest)]
+        string? pullRequest = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+
+        var project = ToolDefaults.ResolveProject(projectKey, options);
+        var componentKey = ToolDefaults.ResolveComponent(component, project);
+        var scope = ToolDefaults.ResolveScope(branch, pullRequest);
+
+        var context = new ToolCallContext("getDuplications", project, componentKey, PullRequest: scope.PullRequest);
+
+        return await ToolErrors.ExecuteAsync(context, async () =>
+        {
+            var response = await client.GetDuplicationsAsync(
+                    componentKey,
+                    scope.Branch,
+                    scope.PullRequest,
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            return ResultMapper.Duplications(response, componentKey, project, scope, options.BaseUrlText);
         }, cancellationToken).ConfigureAwait(false);
     }
 }

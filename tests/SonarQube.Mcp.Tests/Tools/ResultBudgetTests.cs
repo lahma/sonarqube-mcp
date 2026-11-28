@@ -152,6 +152,42 @@ public class ResultBudgetTests
     }
 
     /// <summary>
+    /// getDuplications declares no bound and has no argument that narrows it (D37), so its caps are
+    /// what keep it inline. This is the largest answer they allow: a hundred duplications — the most
+    /// one file had on 2026-11-28 — holding the file's 500 blocks between them, each repeated in a
+    /// hundred other files whose paths are 163 characters, the longest measured, and every line number
+    /// six digits long.
+    /// </summary>
+    [Test]
+    public async Task TheLargestDuplicationAnswerTheCapsAllowStaysUnderTheInlineLimit()
+    {
+        const int Duplications = 100;
+
+        var longPath = "src/" + new string('p', 151);
+        var files = new List<(string Project, string Path)> { (ToolTestHost.Project, longPath + "/Own.java") };
+        files.AddRange(Enumerable.Range(0, 100)
+            .Select(index => (ToolTestHost.Project, longPath + "/" + index.ToString("D5", CultureInfo.InvariantCulture) + ".x")));
+
+        var duplications = Enumerable.Range(0, Duplications)
+            .Select(group => (IReadOnlyList<(int File, int From, int Size)>)
+            [
+                .. Enumerable.Range(0, 5).Select(block => (1, 100_000 + (group * 10) + block, 99)),
+                .. Enumerable.Range(0, 100).Select(copy => (2 + copy, 500_000 + group, 99)),
+            ])
+            .ToArray();
+
+        Assert.That(files[1].Path.Length, Is.EqualTo(163));
+
+        var (size, bound) = await MeasureAsync(
+            "getDuplications",
+            $$"""{"component":"{{longPath}}/Own.java"}""",
+            ToolBehaviourTests.DuplicationsPayload(files, duplications));
+
+        Assert.That(bound, Is.EqualTo(ResultBudget.InlineLimit));
+        Assert.That(size, Is.LessThan(ResultBudget.InlineLimit));
+    }
+
+    /// <summary>
     /// waitForAnalysis declares no bound (D36): its result is one record and, once the analysis
     /// succeeded, the gate. Built far past anything seen live - a gate of forty failing conditions, where
     /// the red gate captured from <c>apache_creadur-rat</c> has six, and a last task carrying twenty

@@ -2,6 +2,9 @@ using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Extensions.Tasks;
@@ -418,6 +421,235 @@ public class WaitForAnalysisTests
     }
 
     // ---------------------------------------------------------------------------------------
+    // D38: a look that goes unanswered, and one that is refused
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// D38: the analysis goes on whether or not one look at it was answered. A look SonarQube did not
+    /// answer - a server error or a 429 that outlasted the retries, a timeout, the network - is one
+    /// missed poll, logged, and the next poll reads again on the usual schedule.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    public async Task OneUnansweredLookIsOneMissedPoll(ReadFailure failure)
+    {
+        using var handler = Sonar(tasks: [.. Failing(failure), Tasks()], scope: [Branches(Sha)]);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+        var clock = new ManualTimeProvider(advanceOnDelay: true);
+        var log = new RecordingLoggerFactory();
+
+        AnalysisWaitResult result;
+
+        try
+        {
+            ToolErrors.UseLoggerFactory(log);
+            result = await WaitAsync(client, clock, Sha);
+        }
+        finally
+        {
+            ToolErrors.UseLoggerFactory(NullLoggerFactory.Instance);
+        }
+
+        Assert.That(result.Done, Is.True);
+        Assert.That(result.Outcome, Is.EqualTo("ANALYSED"));
+        Assert.That(result.WaitedSeconds, Is.EqualTo(10));
+        Assert.That(result.QualityGate?.Status, Is.EqualTo("OK"));
+        Assert.That(clock.Delays, Is.EqualTo(new[] { TimeSpan.FromSeconds(10) }));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(ReadFailures.Attempts(failure) + 1));
+
+        Assert.That(log.Messages, Has.Exactly(1).Items);
+        Assert.That(log.Messages[0], Does.StartWith("Warning: ").Using(StringComparison.Ordinal));
+        Assert.That(log.Messages[0], Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(log.Messages[0], Contains.Substring("reading again on the next poll").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>A look is two reads, and the second going unanswered is as much a missed poll as the first.</summary>
+    [Test]
+    public async Task ALookWhoseScopeReadGoesUnansweredIsOneMissedPollToo()
+    {
+        using var handler = Sonar(tasks: [Tasks()], scope: [.. Failing(ReadFailure.ServiceUnavailable), Branches(Sha)]);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await WaitAsync(client, new ManualTimeProvider(advanceOnDelay: true), Sha);
+
+        Assert.That(result.Outcome, Is.EqualTo("ANALYSED"));
+        Assert.That(result.WaitedSeconds, Is.EqualTo(10));
+        Assert.That(Reads(handler, "/api/project_branches/list"), Is.EqualTo(RetryHandler.MaxAttempts + 1));
+    }
+
+    /// <summary>
+    /// A missed poll keeps what the wait last saw. A wait that read the scope once and then read
+    /// nothing more returns that look at the bound, rather than an error that would throw away the
+    /// commit and the queue it did see.
+    /// </summary>
+    [Test]
+    public async Task AWaitWhoseLaterLooksGoUnansweredReturnsTheLastLookItRead()
+    {
+        using var handler = Sonar(
+            tasks: [Tasks(queue: [Task("AX9", "IN_PROGRESS", branch: "main")]), .. Failing(ReadFailure.ServiceUnavailable)],
+            scope: [Branches(OldSha)]);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await WaitAsync(client, new ManualTimeProvider(advanceOnDelay: true), Sha);
+
+        Assert.That(result.Done, Is.False);
+        Assert.That(result.Outcome, Is.EqualTo("ANALYSING"));
+        Assert.That(result.WaitedSeconds, Is.EqualTo(25));
+        Assert.That(result.CommitSha, Is.EqualTo(OldSha));
+        Assert.That(result.PendingTasks, Is.EqualTo(1));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(1 + (3 * RetryHandler.MaxAttempts)));
+    }
+
+    /// <summary>
+    /// A wait in which no look was answered has only its last failure to report, as one in which every
+    /// read timed out has only the timeout.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable, typeof(SonarApiException))]
+    [TestCase(ReadFailure.RateLimited, typeof(SonarApiException))]
+    [TestCase(ReadFailure.Unreachable, typeof(HttpRequestException))]
+    public async Task AWaitInWhichNoLookWasAnsweredEndsWithTheLastFailure(ReadFailure failure, Type thrown)
+    {
+        using var handler = Sonar(tasks: Failing(failure), scope: [Branches(Sha)]);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            WaitAsync(client, new ManualTimeProvider(advanceOnDelay: true), Sha));
+
+        Assert.That(exception!.InnerException, Is.InstanceOf(thrown));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(4 * ReadFailures.Attempts(failure)));
+    }
+
+    /// <summary>
+    /// D38: a refusal is SonarQube's answer about the scope, not a look that went unanswered. A 404 -
+    /// the project or the scope is not there - or the token's 401 or 403 ends the wait with its error
+    /// at once, even after looks that were answered, and no further poll is made.
+    /// </summary>
+    [TestCase(ReadFailure.NotFound, HttpStatusCode.NotFound)]
+    [TestCase(ReadFailure.Unauthorized, HttpStatusCode.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden, HttpStatusCode.Forbidden)]
+    public async Task ARefusedLookEndsTheWaitWithTheRefusal(ReadFailure failure, HttpStatusCode status)
+    {
+        using var handler = Sonar(
+            tasks: [Tasks(queue: [Task("AX9", "IN_PROGRESS", branch: "main")]), .. Failing(failure), Tasks()],
+            scope: [Branches(OldSha)]);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+        var clock = new ManualTimeProvider(advanceOnDelay: true);
+
+        var exception = await Assert.ThrowsAsync<McpException>(() => WaitAsync(client, clock, Sha));
+
+        Assert.That(exception!.InnerException, Is.InstanceOf<SonarApiException>());
+        Assert.That(((SonarApiException) exception.InnerException!).StatusCode, Is.EqualTo(status));
+        Assert.That(clock.Delays, Is.EqualTo(new[] { TimeSpan.FromSeconds(10) }));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// The caller's cancellation arriving as a look's own failure - the request cancelled mid-flight -
+    /// is a cancellation, never a missed poll. It lands on the look made at the bound, where a missed
+    /// poll would end the wait with what it last saw instead of with the cancellation.
+    /// </summary>
+    [Test]
+    public async Task CancellationDuringALookEndsTheWaitAsACancellation()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var handler = Sonar(tasks: [Tasks(queue: [Task("AX9", "IN_PROGRESS", branch: "main")])], scope: [Branches(OldSha)]);
+        handler.Fallback = CancellingAt(handler.Fallback!, cancellation, "/api/ce/component", occurrence: 4);
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+        var clock = new ManualTimeProvider(advanceOnDelay: true);
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            ProjectReadTools.WaitForAnalysisAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                clock,
+                request: null,
+                Sha,
+                cancellationToken: cancellation.Token));
+
+        Assert.That(
+            clock.Delays,
+            Is.EqualTo(new[] { TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(12.5), TimeSpan.FromSeconds(2.5) }));
+        Assert.That(Reads(handler, "/api/ce/component"), Is.EqualTo(4));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // D38: the gate read after a finished wait
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// D38: the finished wait is the answer, and the gate an extra beside it. A gate read that fails -
+    /// for want of an answer, or with a refusal that is not the token's - keeps the outcome, the
+    /// commit and the task, leaves the gate out, and points at getQualityGateStatus instead of calling
+    /// the gate NONE.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    [TestCase(ReadFailure.NotFound)]
+    public async Task AFinishedWaitWhoseGateCannotBeReadKeepsItsOutcome(ReadFailure failure)
+    {
+        using var handler = Sonar(
+            tasks: [Tasks(current: Task("AX1", "SUCCESS", branch: "main", analysisId: "analysis-1"))],
+            scope: [Branches(Sha)],
+            gate: Failing(failure));
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await WaitAsync(client, new ManualTimeProvider(advanceOnDelay: true), Sha);
+
+        Assert.That(result.Done, Is.True);
+        Assert.That(result.Outcome, Is.EqualTo("ANALYSED"));
+        Assert.That(result.CommitSha, Is.EqualTo(Sha));
+        Assert.That(result.LastTask?.AnalysisId, Is.EqualTo("analysis-1"));
+        Assert.That(result.QualityGate, Is.Null);
+        Assert.That(result.Note, Contains.Substring("SonarQube has finished analysing " + Sha).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("getQualityGateStatus").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!.Contains("The gate is", StringComparison.Ordinal), Is.False);
+        Assert.That(Reads(handler, "/api/measures/component"), Is.EqualTo(ReadFailures.Attempts(failure)));
+    }
+
+    /// <summary>
+    /// A gate the token may not read is the token's problem, which the caller has to fix and the error
+    /// explains: a 401 or a 403 on the gate still ends the call with it.
+    /// </summary>
+    [TestCase(ReadFailure.Unauthorized, HttpStatusCode.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden, HttpStatusCode.Forbidden)]
+    public async Task AGateTheTokenMayNotReadEndsTheCallWithTheRefusal(ReadFailure failure, HttpStatusCode status)
+    {
+        using var handler = Sonar(tasks: [Tasks()], scope: [Branches(Sha)], gate: Failing(failure));
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            WaitAsync(client, new ManualTimeProvider(advanceOnDelay: true), Sha));
+
+        Assert.That(((SonarApiException) exception!.InnerException!).StatusCode, Is.EqualTo(status));
+    }
+
+    /// <summary>The caller's cancellation during the gate read is a cancellation, not a missing gate.</summary>
+    [Test]
+    public async Task CancellationDuringTheGateReadIsACancellation()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var handler = Sonar(tasks: [Tasks()], scope: [Branches(Sha)]);
+        handler.Fallback = CancellingAt(handler.Fallback!, cancellation, "/api/measures/component");
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            ProjectReadTools.WaitForAnalysisAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                new ManualTimeProvider(advanceOnDelay: true),
+                request: null,
+                Sha,
+                cancellationToken: cancellation.Token));
+
+        Assert.That(Reads(handler, "/api/measures/component"), Is.EqualTo(1));
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Over the protocol: a task for a client that runs them, a plain answer for any other
     // ---------------------------------------------------------------------------------------
 
@@ -681,13 +913,15 @@ public class WaitForAnalysisTests
     /// <summary>
     /// SonarQube, scripted per endpoint: each read takes the next answer in its endpoint's list, and
     /// the last answer repeats. <see cref="TimedOut"/> in place of an answer throws what
-    /// <see cref="HttpClient"/> throws when its timeout fires.
+    /// <see cref="HttpClient"/> throws when its timeout fires, and <see cref="Failing"/>'s answers fail
+    /// the read the way a <see cref="ReadFailure"/> does. The quality gate is the pull request
+    /// fixture's unless <paramref name="gate"/> scripts it.
     /// </summary>
-    private static StubHttpMessageHandler Sonar(string[] tasks, string[] scope)
+    private static StubHttpMessageHandler Sonar(string[] tasks, string[] scope, string[]? gate = null)
     {
         var handler = new StubHttpMessageHandler();
         var reads = new Dictionary<string, int>(StringComparer.Ordinal);
-        var gate = new Lock();
+        var counting = new Lock();
 
         handler.Fallback = request =>
         {
@@ -696,12 +930,12 @@ public class WaitForAnalysisTests
             {
                 "/api/ce/component" => tasks,
                 "/api/project_branches/list" or "/api/project_pull_requests/list" => scope,
-                "/api/measures/component" => [SonarFixtures.Read("measures-component-quality-gate-pr.json")],
+                "/api/measures/component" => gate ?? [SonarFixtures.Read("measures-component-quality-gate-pr.json")],
                 _ => throw new InvalidOperationException("waitForAnalysis read an endpoint it has no business reading: " + path),
             };
 
             int index;
-            lock (gate)
+            lock (counting)
             {
                 index = reads.GetValueOrDefault(path);
                 reads[path] = index + 1;
@@ -709,17 +943,105 @@ public class WaitForAnalysisTests
 
             var answer = answers[Math.Min(index, answers.Length - 1)];
 
+            if (answer.StartsWith(FailurePrefix, StringComparison.Ordinal))
+            {
+                return ReadFailures.Answer(Enum.Parse<ReadFailure>(answer[FailurePrefix.Length..^1]));
+            }
+
             return answer switch
             {
-                TimedOut => throw new TaskCanceledException(
-                    "The request was canceled due to the configured HttpClient.Timeout of 100 seconds elapsing.",
-                    new TimeoutException("The operation was canceled.")),
+                TimedOut => throw ReadFailures.Timeout(),
                 ProtocolFailure => throw new McpProtocolException("the server refused", McpErrorCode.InternalError),
                 _ => StubHttpMessageHandler.CreateResponse(HttpStatusCode.OK, answer),
             };
         };
 
         return handler;
+    }
+
+    /// <summary>What the script answers with in place of a response, to fail a read as a <see cref="ReadFailure"/>.</summary>
+    private const string FailurePrefix = "<fails: ";
+
+    /// <summary>
+    /// The script's answers for one read that fails as <paramref name="failure"/>: one per request it
+    /// costs, because <c>RetryHandler</c> resends some failures before the read gives up.
+    /// </summary>
+    private static string[] Failing(ReadFailure failure) =>
+        [.. Enumerable.Repeat(FailurePrefix + failure + ">", ReadFailures.Attempts(failure))];
+
+    /// <summary>
+    /// Answers as <paramref name="inner"/> does until the <paramref name="occurrence"/>th request for
+    /// <paramref name="path"/>, which cancels <paramref name="cancellation"/> and fails as
+    /// <see cref="HttpClient"/> does when the caller cancels mid-request.
+    /// </summary>
+    private static Func<HttpRequestMessage, HttpResponseMessage> CancellingAt(
+        Func<HttpRequestMessage, HttpResponseMessage> inner,
+        CancellationTokenSource cancellation,
+        string path,
+        int occurrence = 1)
+    {
+        var seen = 0;
+        var cancel = ReadFailures.Cancelling(cancellation);
+
+        return request =>
+            RequestUrl.Path(request.RequestUri) == path && Interlocked.Increment(ref seen) == occurrence
+                ? cancel(request)
+                : inner(request);
+    }
+
+    /// <summary>The number of requests the wait sent to <paramref name="path"/>.</summary>
+    private static int Reads(StubHttpMessageHandler handler, string path) =>
+        handler.Requests.Count(request => RequestUrl.Path(request.Uri) == path);
+
+    /// <summary>
+    /// Records what <see cref="ToolErrors"/> logs, so a missed poll can be seen to be logged rather than
+    /// silently dropped.
+    /// </summary>
+    private sealed class RecordingLoggerFactory : ILoggerFactory
+    {
+        private readonly List<string> _messages = [];
+
+        internal IReadOnlyList<string> Messages
+        {
+            get
+            {
+                lock (_messages)
+                {
+                    return [.. _messages];
+                }
+            }
+        }
+
+        public ILogger CreateLogger(string categoryName) => new Recorder(this);
+
+        public void AddProvider(ILoggerProvider provider)
+        {
+        }
+
+        public void Dispose()
+        {
+        }
+
+        private sealed class Recorder(RecordingLoggerFactory owner) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state)
+                where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(
+                LogLevel logLevel,
+                EventId eventId,
+                TState state,
+                Exception? exception,
+                Func<TState, Exception?, string> formatter)
+            {
+                lock (owner._messages)
+                {
+                    owner._messages.Add(logLevel + ": " + formatter(state, exception));
+                }
+            }
+        }
     }
 
     /// <summary>Answers as <paramref name="inner"/> does, cancelling once <paramref name="afterRequests"/> have been answered.</summary>

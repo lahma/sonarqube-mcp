@@ -82,6 +82,7 @@ partial class Build : FalloutBuild,
         "getMeasuresHistory",
         "listMetrics",
         "getFileCoverage",
+        "getDuplications",
         "transitionIssue",
         "assignIssue",
         "addIssueComment",
@@ -181,6 +182,38 @@ partial class Build : FalloutBuild,
     /// <summary>A version tag is <c>v</c> followed by a digit - so a <c>vnext</c> branch is not one.</summary>
     static bool IsVersionTag(string value) =>
         value?.StartsWith('v') == true && value.Length > 1 && char.IsAsciiDigit(value[1]);
+
+    /// <summary>
+    /// Rewrites <c>.fallout/build.schema.json</c> with LF when Fallout has just written it with CRLF.
+    /// </summary>
+    /// <remarks>
+    /// Fallout's internal <c>HandleShellCompletionAttribute</c> regenerates the schema on every local
+    /// build, from <c>SchemaUtility.GetJsonString</c>, whose <c>WriteIndented</c> serializer options set
+    /// no <c>NewLine</c> and so break lines with CRLF on Windows. The checkout is LF
+    /// (<c>.gitattributes</c>), so without this every local Windows build left the file modified in
+    /// <c>git status</c> by line endings alone. <c>OnBuildCreated</c> is the earliest hook after that
+    /// write: the extension runs at priority 75 and <c>EventInvoker</c>, which calls this method, at the
+    /// lowest priority of all, in the same <c>IOnBuildCreated</c> pass, and before <c>--help</c> or
+    /// <c>--plan</c> can end the build. A server build is left alone, and so is a file that is already
+    /// LF. The workflow files have their own fix, <see cref="LfGitHubActionsAttribute"/>. Remove this
+    /// once <c>SchemaUtility</c> sets <c>NewLine = "\n"</c> on its serializer options upstream.
+    /// </remarks>
+    protected override void OnBuildCreated()
+    {
+        base.OnBuildCreated();
+
+        var schema = RootDirectory / ".fallout" / "build.schema.json";
+        if (IsServerBuild || !schema.FileExists())
+        {
+            return;
+        }
+
+        var text = File.ReadAllText(schema);
+        if (text.Contains("\r\n", StringComparison.Ordinal))
+        {
+            File.WriteAllText(schema, text.Replace("\r\n", "\n", StringComparison.Ordinal));
+        }
+    }
 
     protected override void OnBuildInitialized()
     {

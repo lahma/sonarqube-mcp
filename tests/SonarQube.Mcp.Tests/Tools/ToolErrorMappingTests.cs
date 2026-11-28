@@ -27,7 +27,7 @@ namespace SonarQube.Mcp.Tests.Tools;
 /// <para>
 /// <b>Static state.</b> <see cref="ToolErrors.UseOptions"/> and
 /// <see cref="ToolErrors.UseLoggerFactory"/> are process-wide, because the funnel is reached from
-/// nineteen tools that must not each carry a parameter the schema would then have to exclude. Every
+/// every tool, and no tool may carry a parameter the schema would then have to exclude. Every
 /// test that changes them restores the defaults in a <c>finally</c>, and the class restores them
 /// again on dispose, so a failure part-way through cannot leak a token-bearing configuration into
 /// another test.
@@ -41,6 +41,9 @@ public sealed class ToolErrorMappingTests : IDisposable
     /// <summary>What SonarQube answers when a transition is not legal from the current state.</summary>
     private const string TransitionRefused =
         """{"errors":[{"msg":"Transition action 'resolve' does not exist for issue"}]}""";
+
+    /// <summary>The words of the 404 advice for a file a pull request did not change.</summary>
+    private const string OutsideThePullRequest = "data only for the files the pull request changed";
 
     /// <inheritdoc />
     public void Dispose() => ResetFunnel();
@@ -328,6 +331,78 @@ public sealed class ToolErrorMappingTests : IDisposable
 
         Assert.That(exception!.Message,
             Contains.Substring("component quartznet_quartznet:src/Missing.cs in project quartznet_quartznet").Using(StringComparison.Ordinal));
+
+        // No pull request, so nothing about the files one changed.
+        Assert.That(exception.Message, !Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// On a pull request, a read of any file the pull request did not change is a 404 in the words of
+    /// an unknown pull request — every measure, source and duplication endpoint answers so (C21) — and
+    /// the message says the likelier reason instead of sending the caller to check a project key.
+    /// </summary>
+    [TestCase("getDuplications")]
+    [TestCase("getFileCoverage")]
+    [TestCase("getComponentMeasures")]
+    [TestCase("listComponentMeasures")]
+    [TestCase("getMeasuresHistory")]
+    public async Task ANotFoundForAFileOnAPullRequestSaysThePullRequestMayNotHaveChangedIt(string tool)
+    {
+        const string File = "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(HttpStatusCode.NotFound, SonarFixtures.Read("error-404-pull-request-component.json"));
+
+        using var client = ToolTestHost.CreateClient(handler);
+        var options = ToolTestHost.CreateOptions();
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+
+        Func<Task> call = tool switch
+        {
+            "getDuplications" => () => MeasureReadTools.GetDuplicationsAsync(
+                client, options, File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "getFileCoverage" => () => MeasureReadTools.GetFileCoverageAsync(
+                client, options, File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "getComponentMeasures" => () => MeasureReadTools.GetComponentMeasuresAsync(
+                client, options, ["ncloc"], component: File, pullRequest: "4445", cancellationToken: cancellationToken),
+            "listComponentMeasures" => () => MeasureReadTools.ListComponentMeasuresAsync(
+                client, options, ["ncloc"], component: "src/Quartz/Impl", pullRequest: "4445", cancellationToken: cancellationToken),
+            _ => () => MeasureReadTools.GetMeasuresHistoryAsync(
+                client, options, ["ncloc"], component: File, pullRequest: "4445", cancellationToken: cancellationToken),
+        };
+
+        var exception = await Assert.ThrowsAsync<McpException>(() => call());
+
+        Assert.That(exception!.Message, Contains.Substring("of pull request '4445' not found").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("without pullRequest").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("listPullRequests").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// The same 404 for the project itself does mean the pull request is unknown, so it gets the
+    /// ordinary advice and nothing about files.
+    /// </summary>
+    [Test]
+    public async Task ANotFoundForTheProjectOnAPullRequestDoesNotBlameAnUnchangedFile()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(
+            HttpStatusCode.NotFound,
+            """{"errors":[{"msg":"Component 'quartznet_quartznet' of pull request '999999' not found"}]}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            MeasureReadTools.GetComponentMeasuresAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                ["ncloc"],
+                pullRequest: "999999",
+                cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception!.Message, Contains.Substring("listBranches and listPullRequests").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
     }
 
     // ---------------------------------------------------------------------------------------
@@ -421,6 +496,135 @@ public sealed class ToolErrorMappingTests : IDisposable
         Assert.That(exception.Message, Contains.Substring("arrived on the first attempt").Using(StringComparison.Ordinal));
         Assert.That(handler.Requests, Has.Exactly(1).Items);
     }
+
+    // ---------------------------------------------------------------------------------------
+    // The network — no answer at all
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// A failure in the network between this server and SonarQube Cloud - a host that does not
+    /// resolve, a connection reset, TLS - survived <c>RetryHandler</c>'s retries. It is not a bug in
+    /// this server, so it is not reported as "Unexpected error": the message names the host, what the
+    /// transport said, the proxy variables, and that a later call may work.
+    /// </summary>
+    [TestCase("name resolution")]
+    [TestCase("connection reset")]
+    [TestCase("tls")]
+    public async Task ATransportFailureSaysSonarQubeCouldNotBeReachedRatherThanUnexpectedError(string failure)
+    {
+        var (thrown, said) = Unreachable(failure);
+
+        using var handler = new StubHttpMessageHandler { Fallback = _ => throw thrown };
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var exception = await Assert.ThrowsAsync<McpException>(() =>
+            ProjectReadTools.ListProjectsAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(exception!.Message, Does.StartWith("SonarQube Cloud could not be reached at sonarcloud.io").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring(said).Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("HTTPS_PROXY").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("NO_PROXY").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("Calling again later may work").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring("Unexpected error").Using(StringComparison.Ordinal));
+        Assert.That(exception.InnerException, Is.SameAs(thrown));
+
+        // The transport failure was retried before it reached the funnel.
+        Assert.That(handler.Requests, Has.Count.EqualTo(RetryHandler.MaxAttempts));
+    }
+
+    /// <summary>The host named is the configured one, which is never a secret: it is allowlisted (D14).</summary>
+    [Test]
+    public async Task TheUnreachableHostIsTheConfiguredOne()
+    {
+        var options = SonarQubeMcpOptions.FromEnvironment(static name => name switch
+        {
+            "SONARQUBE_URL" => "https://sonarqube.us",
+            "SONARQUBE_TOKEN" => "test-token",
+            "SONARQUBE_ORG" => ToolTestHost.Organization,
+            _ => null,
+        });
+
+        try
+        {
+            ToolErrors.UseOptions(options);
+
+            using var handler = new StubHttpMessageHandler
+            {
+                Fallback = _ => throw new HttpRequestException("No such host is known. (sonarqube.us:443)"),
+            };
+            using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+            var exception = await Assert.ThrowsAsync<McpException>(() =>
+                ProjectReadTools.ListProjectsAsync(
+                    client,
+                    options,
+                    cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+            Assert.That(exception!.Message, Does.StartWith("SonarQube Cloud could not be reached at sonarqube.us").Using(StringComparison.Ordinal));
+        }
+        finally
+        {
+            ResetFunnel();
+        }
+    }
+
+    /// <summary>
+    /// Over the protocol, through the production registration: the model receives the message as a
+    /// tool error (<c>isError</c>), the result it can read and retry on, not a protocol error.
+    /// </summary>
+    [Test]
+    public async Task AnUnreachableSonarQubeReachesTheModelAsAToolError()
+    {
+        using var handler = new StubHttpMessageHandler
+        {
+            Fallback = _ => throw new HttpRequestException(
+                HttpRequestError.NameResolutionError, "No such host is known. (sonarcloud.io:443)"),
+        };
+
+        try
+        {
+            await using var session = await InMemorySession.StartAsync(
+                ToolTestHost.CreateOptions(logLevel: "Warning"),
+                TestContext.CurrentContext.CancellationToken,
+                transport: handler,
+                retryClock: new ManualTimeProvider());
+
+            var result = await session.Client.CallToolAsync(
+                "listProjects", cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+            var text = string.Concat(result.Content.OfType<ModelContextProtocol.Protocol.TextContentBlock>().Select(block => block.Text));
+
+            Assert.That(result.IsError, Is.True);
+            Assert.That(text, Contains.Substring("SonarQube Cloud could not be reached at sonarcloud.io").Using(StringComparison.Ordinal));
+            Assert.That(text, !Contains.Substring("Unexpected error").Using(StringComparison.Ordinal));
+        }
+        finally
+        {
+            ResetFunnel();
+        }
+    }
+
+    /// <summary>What the transport throws for a <paramref name="failure"/>, and the words the message must carry from it.</summary>
+    private static (Exception Thrown, string Said) Unreachable(string failure) => failure switch
+    {
+        "name resolution" => (
+            new HttpRequestException(HttpRequestError.NameResolutionError, "No such host is known. (sonarcloud.io:443)"),
+            "No such host is known. (sonarcloud.io:443)"),
+        "connection reset" => (
+            new IOException("Unable to read data from the transport connection: An existing connection was forcibly closed by the remote host."),
+            "An existing connection was forcibly closed by the remote host."),
+        "tls" => (
+            new HttpRequestException(
+                HttpRequestError.SecureConnectionError,
+                "The SSL connection could not be established, see inner exception.",
+                new System.Security.Authentication.AuthenticationException(
+                    "The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot")),
+            "The remote certificate is invalid because of errors in the certificate chain: UntrustedRoot"),
+        _ => throw new ArgumentOutOfRangeException(nameof(failure), failure, null),
+    };
 
     /// <summary>
     /// Nothing follows a redirect — the transport would strip the Authorization header — so a 3xx is

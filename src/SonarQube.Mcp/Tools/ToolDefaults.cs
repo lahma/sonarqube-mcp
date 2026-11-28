@@ -26,7 +26,7 @@ internal readonly record struct AnalysisScope(string? Branch, string? PullReques
 /// </summary>
 /// <remarks>
 /// <para>
-/// Validation lives here rather than in each tool so that nineteen tools cannot drift into nineteen
+/// Validation lives here rather than in each tool so that the tools cannot drift into as many
 /// different opinions about what a page size, a missing project or a legacy severity name means.
 /// Everything thrown from this class is already an <see cref="McpException"/>: these are the caller's
 /// mistakes, and the message is the fix.
@@ -425,9 +425,11 @@ internal static class ToolDefaults
     /// <c>files=proj:src/App/appsettings.json</c> matches none. The failure is silent — an empty
     /// result rather than an error — so the conversion has to happen here rather than being left to
     /// whoever passes a key. Every other endpoint in this server takes the key form, which is why
-    /// this is a separate method rather than a flag on <see cref="ResolveComponent"/>.
+    /// this is a separate method rather than a flag on <see cref="ResolveComponent"/>. The path is
+    /// what follows the whole project key, not the first colon: a Maven-style project key such as
+    /// <c>org.apache.jackrabbit:jackrabbit-oak</c> has a colon of its own.
     /// </remarks>
-    /// <returns><see langword="null"/> when no component was named.</returns>
+    /// <returns><see langword="null"/> when no component was named, or the project itself.</returns>
     internal static string? ResolveComponentPath(string? component, string projectKey)
     {
         if (string.IsNullOrWhiteSpace(component))
@@ -436,11 +438,17 @@ internal static class ToolDefaults
         }
 
         var key = ResolveComponent(component, projectKey);
-        var separator = key.IndexOf(':', StringComparison.Ordinal);
 
         // The project key itself has no path part: "the whole project" is not a file filter, and
         // sending it as one would match nothing.
-        return separator >= 0 && separator + 1 < key.Length ? key[(separator + 1)..] : null;
+        if (string.Equals(key, projectKey, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var path = ComponentKeys.PathIn(key, projectKey);
+
+        return string.Equals(path, key, StringComparison.Ordinal) ? null : path;
     }
 
     /// <summary>Normalises a repository-relative path into the form a component key uses.</summary>

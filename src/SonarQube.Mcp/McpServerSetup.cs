@@ -51,10 +51,10 @@ internal static class McpServerSetup
 
         await using var provider = services.BuildServiceProvider();
 
-        // SonarQubeMcpOptions.FromEnvironment never throws, so a rejected SONARQUBE_URL has already
-        // silently fallen back by the time we get here. This is the first moment a logger exists to
-        // say so - and it must be a log line rather than a startup failure, because stdout is the
-        // protocol channel and a dead server has no way to explain itself.
+        // SonarQubeMcpOptions.FromEnvironment never throws, so every value it could not use has
+        // already silently fallen back by the time we get here. This is the first moment a logger
+        // exists to say so - and it must be a log line rather than a startup failure, because stdout
+        // is the protocol channel and a dead server has no way to explain itself.
         var loggerFactory = provider.GetRequiredService<ILoggerFactory>();
 
         // The error funnel's only two dependencies. Resolved here rather than passed into every tool
@@ -62,15 +62,7 @@ internal static class McpServerSetup
         ToolErrors.UseLoggerFactory(loggerFactory);
         ToolErrors.UseOptions(options);
 
-        if (options.RejectedBaseUrl is { } rejected)
-        {
-            loggerFactory.CreateLogger(typeof(McpServerSetup)).LogWarning(
-                "SONARQUBE_URL is set to {Rejected}, which is not an https URL on a SonarQube Cloud host " +
-                "({AllowedHosts}); falling back to {BaseUrl}.",
-                rejected,
-                string.Join(", ", SonarQubeMcpOptions.AllowedHosts),
-                options.BaseUrl);
-        }
+        ReportRejectedValues(loggerFactory.CreateLogger(typeof(McpServerSetup)), options);
 
         // The SDK registers McpServer as a singleton; running it directly is the SDK's own AOT
         // test-app shape (D3).
@@ -86,6 +78,23 @@ internal static class McpServerSetup
         }
 
         return Cli.CliDispatcher.ExitSuccess;
+    }
+
+    /// <summary>
+    /// Logs one warning for each value the configuration could not use (D12), each naming the
+    /// variable, the value it ignored and what is used instead.
+    /// </summary>
+    /// <param name="logger">The stderr logger.</param>
+    /// <param name="options">The configuration that was read.</param>
+    internal static void ReportRejectedValues(ILogger logger, SonarQubeMcpOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(options);
+
+        foreach (var rejected in options.RejectedValues)
+        {
+            logger.LogWarning("{RejectedValue}", rejected.Message);
+        }
     }
 
     /// <summary>

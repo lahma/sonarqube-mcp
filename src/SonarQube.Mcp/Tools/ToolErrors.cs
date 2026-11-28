@@ -19,11 +19,16 @@ namespace SonarQube.Mcp.Tools;
 /// <param name="Project">The resolved project key.</param>
 /// <param name="Component">The resolved component key, when the call was scoped to one.</param>
 /// <param name="EntityKey">The issue, hotspot or rule key the call addressed.</param>
+/// <param name="PullRequest">
+/// The pull request a component read was scoped to, for the 404 a file the pull request did not
+/// change answers with.
+/// </param>
 internal readonly record struct ToolCallContext(
     string Tool,
     string? Project = null,
     string? Component = null,
-    string? EntityKey = null);
+    string? EntityKey = null,
+    string? PullRequest = null);
 
 /// <summary>
 /// The single place an exception becomes something the model can act on.
@@ -143,7 +148,7 @@ internal static class ToolErrors
     /// .NET 10 stamps it with a cancelled token of its own, so neither the exception type nor its token
     /// says whether anybody cancelled. The wrapped <see cref="TimeoutException"/> does, and checking the
     /// caller's token as well keeps a cancellation that raced the timeout a cancellation. The one rule
-    /// both <see cref="ExecuteAsync"/> and <c>waitForAnalysis</c>'s polling apply.
+    /// both <see cref="ExecuteAsync"/> and <see cref="FollowUpFailure"/> apply.
     /// </remarks>
     /// <param name="exception">What was thrown.</param>
     /// <param name="cancellationToken">The caller's token.</param>
@@ -155,21 +160,20 @@ internal static class ToolErrors
     }
 
     /// <summary>
-    /// Logs a timeout the caller survives instead of reporting it — a poll of <c>waitForAnalysis</c>
-    /// that SonarQube did not answer in time, which the next poll repeats.
+    /// Logs a look the caller survives instead of reporting it — a poll of <c>waitForAnalysis</c> that
+    /// SonarQube did not answer, which the next poll repeats (D38).
     /// </summary>
-    internal static void LogSurvivedTimeout(ToolCallContext context, OperationCanceledException timeout)
+    internal static void LogMissedPoll(ToolCallContext context, Exception failure)
     {
-        ArgumentNullException.ThrowIfNull(timeout);
+        ArgumentNullException.ThrowIfNull(failure);
 
         if (_logger.IsEnabled(LogLevel.Warning))
         {
             _logger.LogWarning(
-                "Tool {Tool} for project {Project}: SonarQube Cloud did not answer one read within {Seconds} s; " +
-                "reading again on the next poll",
+                "Tool {Tool} for project {Project}: one read went unanswered ({Reason}); reading again on the next poll",
                 context.Tool,
                 context.Project,
-                _options.HttpTimeoutSeconds);
+                FollowUpFailure.Describe(failure));
         }
     }
 
@@ -185,6 +189,33 @@ internal static class ToolErrors
             $"again - a slow answer is often a passing one. If it times out again, ask for less in one call (a " +
             $"smaller pageSize, fewer metricKeys, a narrower component or search), or raise " +
             $"SONARQUBE_MCP_HTTP_TIMEOUT_SECONDS (5-600) in the environment this server is launched with.");
+
+    /// <summary>
+    /// A request that never got an answer because the network failed it (see
+    /// <see cref="FollowUpFailure.IsNetworkFailure"/>). Nothing was wrong with the request and nothing in
+    /// this server failed, so the message names the host — never a secret, it is allowlisted (D14) —
+    /// quotes what the transport said, and points at the two settings outside this server that decide
+    /// the route: the proxy variables.
+    /// </summary>
+    private static string Unreachable(Exception exception)
+    {
+        var host = _options.BaseUrl.Host;
+        var said = exception.Message.Trim();
+
+        // A TLS failure's own message is "see inner exception"; the inner one says what was wrong.
+        if (exception.InnerException is { Message: { Length: > 0 } inner }
+            && !said.Contains(inner.Trim(), StringComparison.Ordinal))
+        {
+            said += " " + inner.Trim();
+        }
+
+        return $"SonarQube Cloud could not be reached at {host}: {said}\n" +
+               $"No answer arrived, and a failed connection is already retried, so this is the network between this " +
+               $"server and {host} - name resolution, a refused or reset connection, TLS, or a proxy - not an answer " +
+               "from SonarQube, and nothing in the request needs changing. Calling again later may work. If it keeps " +
+               $"failing, check that this machine reaches {host}: requests go through the proxy HTTPS_PROXY names, " +
+               "with NO_PROXY exempting hosts, as the environment this server is launched with sets them.";
+    }
 
     /// <summary>Maps one exception to the error the caller sees.</summary>
     internal static McpException ToMcpException(Exception exception, ToolCallContext context)
@@ -202,6 +233,10 @@ internal static class ToolErrors
             // component-key guard, or a client-side paging limit. It is the caller's mistake, so it
             // reads like the other argument errors instead of like a bug.
             ArgumentException argument => new McpException(InvalidArgument(argument), argument),
+
+            // The network failed the request after the retries. Not a bug in this server, so it reads
+            // like the timeout - what happened and when to call again - rather than as "Unexpected".
+            _ when FollowUpFailure.IsNetworkFailure(exception) => new McpException(Unreachable(exception), exception),
 
             _ => Unexpected(exception, context),
         };
@@ -340,12 +375,42 @@ internal static class ToolErrors
             .Append("confirmation. `sonarqube-mcp status` reports what the server is actually reading.");
     }
 
+    /// <summary>
+    /// Says that a file or directory a pull request did not change is not in it, when the call read
+    /// one under a pull request.
+    /// </summary>
+    /// <remarks>
+    /// SonarQube Cloud keeps a pull request's analysis to the files it changed, so every measure,
+    /// source and duplication read of any other file answers
+    /// <c>Component '…' of pull request '…' not found</c> — the same words as for a pull request that
+    /// was never analysed (verified 2026-11-28 on <c>measures/component</c>, <c>measures/component_tree</c>,
+    /// <c>measures/search_history</c>, <c>sources/lines</c> and <c>duplications/show</c>). Without this
+    /// the message sends the caller to check a project key that is right. A read of the project itself
+    /// is left out: its 404 does mean the pull request is unknown.
+    /// </remarks>
+    private static void AppendOutsideThePullRequest(StringBuilder message, ToolCallContext context)
+    {
+        if (string.IsNullOrWhiteSpace(context.PullRequest)
+            || string.IsNullOrWhiteSpace(context.Component)
+            || string.Equals(context.Component, context.Project, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        message
+            .Append("\nOn a pull request, SonarQube Cloud has data only for the files the pull request changed, ")
+            .Append("so a file it did not touch is a 404 too - and is not part of the new code its quality gate ")
+            .Append("judges. Read this file without pullRequest (the main branch, or pass branch) to see it, or ")
+            .Append("check listPullRequests if the pull request itself may not have been analysed.");
+    }
+
     private static string NotFound(string? detail, ToolCallContext context)
     {
         if (string.Equals(context.Tool, SourcesTool, StringComparison.Ordinal))
         {
             var sources = new StringBuilder("SonarQube Cloud has no such source (404).");
             Append(sources, detail);
+            AppendOutsideThePullRequest(sources, context);
 
             sources
                 .Append("\nSonarQube answers 404 — not 403 — both for a component that does not exist and for ")
@@ -360,6 +425,7 @@ internal static class ToolErrors
 
         var message = new StringBuilder("SonarQube Cloud has no such resource (404).");
         Append(message, detail);
+        AppendOutsideThePullRequest(message, context);
 
         message
             .Append("\nThis call looked for ").Append(Target(context))

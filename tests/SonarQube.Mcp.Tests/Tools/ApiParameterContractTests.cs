@@ -171,6 +171,10 @@ internal static class SonarApiParameters
         new("sources/lines", "to"),
         new("sources/lines", "branch"),
         new("sources/lines", "pullRequest"),
+
+        new("duplications/show", "key"),
+        new("duplications/show", "branch"),
+        new("duplications/show", "pullRequest"),
     ];
 
     /// <summary>
@@ -678,11 +682,12 @@ public class ApiParameterContractTests
         _ = await client.SearchMetricsAsync(1, 500, cancellationToken);
         _ = await client.SearchRulesAsync("quartznet", "csharpsquid:S2259", cancellationToken);
         _ = await client.GetSourceLinesAsync(FileKey, 1, 50, "main", "3266", cancellationToken);
+        _ = await client.GetDuplicationsAsync(FileKey, "main", "3266", cancellationToken);
         _ = await client.ValidateAuthenticationAsync(cancellationToken);
 
         // Nothing above may be skipped silently: a method that stopped sending a request would make
         // the table look complete while covering less than it claims.
-        Assert.That(handler.Requests.Count, Is.EqualTo(22));
+        Assert.That(handler.Requests.Count, Is.EqualTo(23));
 
         var sent = new HashSet<string>(StringComparer.Ordinal);
 

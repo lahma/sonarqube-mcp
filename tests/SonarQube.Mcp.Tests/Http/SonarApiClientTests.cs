@@ -672,8 +672,8 @@ public class SonarApiClientTests
 
         Assert.That(response.Sources!.Count, Is.EqualTo(6));
 
-        // Absent, not zero: this project publishes no coverage, and "not measured" and "measured
-        // and uncovered" call for opposite actions.
+        // Absent, not zero: this project published no coverage when this was captured, and "not
+        // measured" and "measured and uncovered" call for opposite actions.
         foreach (var line in response.Sources!)
         {
             Assert.That(line.LineHits, Is.Null);
@@ -681,6 +681,37 @@ public class SonarApiClientTests
 
         // `code` is syntax-highlighted HTML, which is why the tool layer drops it.
         Assert.That(response.Sources![3].Code, Contains.Substring("<span").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// C21: a block names its file only by `_ref`, a key into `files`, whose `name` is the
+    /// project-relative path and whose `project` is the project key.
+    /// </summary>
+    [Test]
+    public async Task GetDuplicationsSendsTheFileKeyAndReadsBlocksByReference()
+    {
+        const string Key = "quartznet_quartznet:src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs";
+
+        using var stub = new StubHttpMessageHandler();
+        stub.EnqueueJson(SonarFixtures.Read("duplications-show.json"));
+        using var client = TestClient.Create(stub);
+
+        var response = await client.GetDuplicationsAsync(
+            Key, cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var request = stub.Requests.Single();
+
+        Assert.That(RequestUrl.Path(request.Uri), Is.EqualTo("/api/duplications/show"));
+        Assert.That(RequestUrl.QueryNames(request.Uri), Is.EqualTo<string[]>(["key"]));
+        Assert.That(RequestUrl.QueryValue(request.Uri, "key"), Is.EqualTo(Key));
+
+        var blocks = response.Duplications!.Single().Blocks!;
+
+        Assert.That(blocks.Select(block => (block.From, block.Size, block.Ref)), Is.EqualTo(new (int?, int?, string?)[] { (352, 71, "1"), (421, 71, "2") }));
+        Assert.That(response.Files!.Keys.Order(StringComparer.Ordinal), Is.EqualTo<string[]>(["1", "2"]));
+        Assert.That(response.Files["1"].Key, Is.EqualTo(Key));
+        Assert.That(response.Files["2"].Name, Is.EqualTo("src/Quartz/Impl/Triggers/DailyTimeIntervalTriggerImpl.cs"));
+        Assert.That(response.Files["2"].Project, Is.EqualTo("quartznet_quartznet"));
     }
 
     [Test]
@@ -1473,6 +1504,9 @@ public class SonarApiClientTests
                 JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.RulesSearchResponseDto),
             "sources-lines.json" or "sources-lines-with-coverage.json" or "sources-lines-fully-covered.json" =>
                 JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.SourcesLinesResponseDto),
+            "duplications-show.json" or "duplications-show-same-file.json" or "duplications-show-none.json"
+                or "duplications-show-pullrequest.json" =>
+                JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.DuplicationsShowResponseDto),
             var name when name.StartsWith("error-", StringComparison.Ordinal) =>
                 JsonSerializer.Deserialize(json, SonarWireJsonContext.Default.ErrorEnvelopeDto),
 
@@ -1504,9 +1538,12 @@ public class SonarApiClientTests
             "rules-search-with-contexts.json",
             "sources-lines-with-coverage.json", "sources-lines-fully-covered.json",
             "measures-component-tree-coverage-sorted.json",
+            "duplications-show.json", "duplications-show-same-file.json", "duplications-show-none.json",
+            "duplications-show-pullrequest.json",
             "issues-do_transition.json", "issues-assign.json", "issues-add_comment.json",
             "error-400-page-size.json", "error-400-result-cap.json",
             "error-401-authentication-required.json", "error-404-component-not-found.json",
+            "error-404-pull-request-component.json",
         ];
 
         foreach (var name in required)

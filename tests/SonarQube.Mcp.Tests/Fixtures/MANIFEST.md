@@ -38,7 +38,7 @@ it, and a personal email address does not need a second home in a public reposit
 | `components-tree-leaves.json` | `GET api/components/tree?component=quartznet_quartznet&strategy=leaves&qualifiers=FIL,UTS&ps=3&p=1` | Nested paging only; `baseComponent` carries `tags` and `visibility` that the file-level entries do not. |
 | `project-branches-list.json` | `GET api/project_branches/list?project=quartznet_quartznet` | Not paginated. The main branch's `status` has the three issue counts and **no** `qualityGateStatus`. |
 | `project-pull-requests-list.json` | `GET api/project_pull_requests/list?project=quartznet_quartznet` | **Trimmed.** The endpoint takes no paging parameter and returned all 116 analysed pull requests (90 KB); the first two entries are kept verbatim and re-wrapped in `{"pullRequests":[…]}`. Nothing inside an entry was altered. Between them they cover both `qualityGateStatus` values. |
-| `sources-lines.json` | `GET api/sources/lines?key=quartznet_quartznet%3Asrc%2FQuartz%2FCore%2FQuartzScheduler.cs&from=940&to=945` | **Live, not synthetic** (the design warned this might 404 anonymously; it does not — `api/sources/raw` is the one that 404s). `code` is syntax-highlighted HTML. `lineHits`/`conditions`/`coveredConditions` are absent because this project publishes no coverage. |
+| `sources-lines.json` | `GET api/sources/lines?key=quartznet_quartznet%3Asrc%2FQuartz%2FCore%2FQuartzScheduler.cs&from=940&to=945` | **Live, not synthetic** (the design warned this might 404 anonymously; it does not — `api/sources/raw` is the one that 404s). `code` is syntax-highlighted HTML. `lineHits`/`conditions`/`coveredConditions` are absent because this project published no coverage when it was captured. |
 | `rules-search-rule-key.json` | `GET api/rules/search?organization=quartznet&rule_key=csharpsquid:S2259&f=descriptionSections,name,cleanCodeAttribute,impacts,repo,langName,securityStandards,tags&ps=1` | **The degraded anonymous response**: the `f` list is accepted, the request succeeds, and `descriptionSections` is simply not in the answer. `requiredEntitlements: []` is present. Flat paging only. `rules-search-with-sections.json` below is the identical request with a token, and it does have the sections — the pair is what closes C1. |
 | `error-400-page-size.json` | `GET api/issues/search?componentKeys=quartznet_quartznet&ps=501` | `'ps' value (501) must be less than 500`. |
 | `error-400-result-cap.json` | `GET api/issues/search?componentKeys=quartznet_quartznet&ps=100&p=101` | `Can return only the first 10000 results. 10100th result asked.` |
@@ -74,9 +74,10 @@ still transitionable at capture time.
 **A different organization and project from every other row here**: organization `apache`, project
 `apache_creadur-rat` (Apache Creadur RAT — public, anonymously readable, 17 522 ncloc, `coverage`
 75.9 %). The reason is simple and worth writing down rather than rediscovering: **`quartznet`
-publishes no coverage report at all**, so no request against it can produce a `lineHits`, a
-`conditions` or a coverage-ranked component tree. The shapes below only exist in a project that
-measures coverage, and the coverage path is the one thing SonarQube knows that a checkout does not
+published no coverage report at all when these were captured** (it does now: `coverage` 89.2 % on
+2026-11-28), so no request against it could produce a `lineHits`, a `conditions` or a
+coverage-ranked component tree. The shapes below only exist in a project that measures coverage,
+and the coverage path is the one thing SonarQube knows that a checkout does not
 (`getFileCoverage`'s whole reason to exist), so it is worth a second project to have them off the
 wire rather than written to suit the mapper. Creadur RAT is small enough that a fifteen-line window
 contains every per-line state at once.
@@ -150,6 +151,18 @@ and no `new_*` measure at all (`measures-component.json` is that case).
 | Fixture | Request | Notes |
 |---|---|---|
 | `measures-component-new-code-period.json` | `GET api/measures/component?component=apache_creadur-rat&metricKeys=coverage,new_coverage,new_violations&additionalFields=periods` | **A branch's new-code period, C17**: the top-level `periods` is `[{index:1, mode:"previous_version", date:"2026-11-14T19:25:05+0000", parameter:"1.0.0-SNAPSHOT"}]`, with `mode` in lower case, beside `new_coverage` and `new_violations` values that live in each measure's own `periods`. A pull request's response has no top-level `periods` (`measures-component-periods.json`). |
+
+## Duplication captures — 2026-11-28
+
+Anonymous, from `quartznet_quartznet` like the first table, for `getDuplications` (C21).
+
+| Fixture | Request | Notes |
+|---|---|---|
+| `duplications-show.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FTriggers%2FCalendarIntervalTriggerImpl.cs` | **The join, live**: one duplication of two blocks, `{from:352, size:71, _ref:"1"}` in the file read and `{from:421, size:71, _ref:"2"}` in `DailyTimeIntervalTriggerImpl.cs`. Each `files` entry carries `key`, `name` (the project-relative path), `uuid`, `project`, `projectUuid` and `projectName`. |
+| `duplications-show-same-file.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FRecurrence%2FRecurrenceRule.cs` | **A file that repeats itself**: three duplications, every block `_ref:"1"`, the second with three blocks, and `files` holding the one file. |
+| `duplications-show-none.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FRAMJobStore.cs` | `{"duplications":[],"files":{}}` for a 2,875-line file whose `duplicated_blocks` is 0. A directory and the project answer the same bytes. |
+| `duplications-show-pullrequest.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz.Mcp%2FImpl%2FMcpRecords.cs&pullRequest=4435` | **The pull-request shape**: every `files` entry gains `pullRequest`, and the partner, a file the pull request did not change, has only `key`, `name` and `pullRequest` — no `project`. |
+| `error-404-pull-request-component.json` | `GET api/duplications/show?key=quartznet_quartznet%3Asrc%2FQuartz%2FImpl%2FTriggers%2FCalendarIntervalTriggerImpl.cs&pullRequest=4445` | `Component '…' of pull request '4445' not found`: a file the pull request did not change. A pull request that does not exist (`999999`) answers the same words, and `measures/component`, `measures/component_tree`, `measures/search_history` and `sources/lines` answer the same for such a file. |
 
 ## Corrections to the implementation design found while capturing
 

@@ -54,8 +54,9 @@ public class ToolBehaviourTests
 
     /// <summary>
     /// The project the three coverage fixtures came from: public, anonymously readable, and outside
-    /// this organization on purpose — <c>quartznet</c> publishes no coverage report, so none of the
-    /// coverage-bearing shapes can be captured from it. See <c>Fixtures/MANIFEST.md</c>.
+    /// this organization on purpose — <c>quartznet</c> published no coverage report when they were
+    /// captured (2026-08-22), so none of the coverage-bearing shapes could be captured from it. See
+    /// <c>Fixtures/MANIFEST.md</c>.
     /// </summary>
     private const string CoverageProject = "apache_creadur-rat";
 
@@ -66,6 +67,24 @@ public class ToolBehaviourTests
     /// <summary>A file whose lines 40–54 are measured and have nothing wrong with them.</summary>
     private const string CleanCoverageFile =
         "apache-rat-core/src/main/java/org/apache/rat/annotation/ApacheV2LicenseAppender.java";
+
+    /// <summary>
+    /// A measured file of 1,111 lines whose first sixty are its license header and imports: lines
+    /// 1–2000 carry 17 uncovered and 7 partially covered lines, lines 1–60 not one <c>lineHits</c>
+    /// (live, 2026-11-28).
+    /// </summary>
+    private const string HeaderCoverageFile =
+        "apache-rat-core/src/main/java/org/apache/rat/ReportConfiguration.java";
+
+    /// <summary>
+    /// A Maven-style <c>group:artifact</c> project key, whose own colon is not where a component
+    /// key's path starts. A real SonarQube Cloud project in the <c>apache</c> organization
+    /// (<c>components/search</c>, 2026-11-28).
+    /// </summary>
+    private const string MavenProject = "org.apache.jackrabbit:jackrabbit-oak";
+
+    /// <summary>A file of <see cref="MavenProject"/>, by its project-relative path.</summary>
+    private const string MavenFile = "oak-core/src/main/java/org/apache/jackrabbit/oak/Oak.java";
 
     private static readonly string[] Ncloc = ["ncloc"];
     private static readonly string[] NclocAndRating = ["ncloc", "sqale_rating", "new_coverage"];
@@ -1330,6 +1349,50 @@ public class ToolBehaviourTests
         Assert.That(Names(handler), Does.Not.Contain("files"));
     }
 
+    /// <summary>
+    /// C12 with a project key that has a colon of its own: the path is what follows the whole
+    /// project key, not what follows the first colon, which here would send
+    /// <c>jackrabbit-oak:oak-core/…</c> and match nothing, silently.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    [TestCase("oak-core\\src\\main\\java\\org\\apache\\jackrabbit\\oak\\Oak.java")]
+    public async Task AProjectKeyWithAColonIsStrippedWholeFromTheFileFilter(string component)
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: component,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "projectKey"), Is.EqualTo(MavenProject));
+        Assert.That(Query(handler, "files"), Is.EqualTo(MavenFile));
+    }
+
+    /// <summary>
+    /// A <c>group:artifact</c> project key is the whole project too, so it is no file filter either —
+    /// cut at its first colon, it would be sent as the file <c>jackrabbit-oak</c>.
+    /// </summary>
+    [Test]
+    public async Task AProjectKeyWithAColonIsNeverSentAsAFileFilter()
+    {
+        using var handler = Stub("hotspots-search-page.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        _ = await IssueReadTools.SearchHotspotsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            projectKey: MavenProject,
+            component: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Names(handler), Does.Not.Contain("files"));
+    }
+
     [Test]
     public async Task HotspotSearchReportsTheAssigneeAsTheUuidItActuallyIs()
     {
@@ -1806,8 +1869,8 @@ public class ToolBehaviourTests
     /// An empty ranking is a statement about the metric that was ranked by, and about nothing else.
     /// </summary>
     /// <remarks>
-    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> — a
-    /// project that publishes none — answered zero components and <c>missingMetrics</c>
+    /// The live failure this replaces: ranking <c>quartznet_quartznet</c> by <c>coverage</c> on
+    /// 2026-08-22, when that project published none, answered zero components and <c>missingMetrics</c>
     /// <c>["coverage","ncloc"]</c>, while that project's <c>ncloc</c> is 120,338.
     /// <c>metricSortFilter=withMeasuresOnly</c> had removed every row before any metric could appear
     /// on one, so the diff was reporting the absence of rows as the absence of measurement.
@@ -2218,6 +2281,53 @@ public class ToolBehaviourTests
 
         Assert.That(result.UncoveredLines, Is.Empty);
         Assert.That(result.Note!, Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("No line in this range").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A window with no coverage data says something about the file only when the window is the whole
+    /// file; any other window says it about the range.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The header case is the live one: lines 1–60 of <see cref="HeaderCoverageFile"/> answered sixty
+    /// lines and not one <c>lineHits</c>, and the note used to tell the caller that the file was never
+    /// measured and the analysis should publish a coverage report, about a file with 17 uncovered
+    /// lines further down.
+    /// </para>
+    /// <para>
+    /// <c>sources/lines</c> stops at the file's last line (verified 2026-11-28: lines 1–2000 of that
+    /// file answered 1,111), so an answer that reaches <c>to</c> may have more file after it, and a
+    /// window that starts after line 1 has file before it. The tail case is the second: it ends early,
+    /// but it does not start at the top.
+    /// </para>
+    /// </remarks>
+    [TestCase(1, 60, 60)]
+    [TestCase(1100, 1200, 1111)]
+    public async Task AWindowWithNoCoverageDataInsideAFileIsReportedAsTheRangeNotTheFile(int from, int to, int last)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(LinesWithoutCoverage(from, last));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HeaderCoverageFile,
+            projectKey: CoverageProject,
+            from: from,
+            to: to,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.UncoveredLines, Is.Empty);
+        Assert.That(result.Note!, !Contains.Substring("coverage was never measured").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, !Contains.Substring("no coverage data for this file").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("No line in this range has coverage data").Using(StringComparison.Ordinal));
+        Assert.That(result.Note!, Contains.Substring("no executable line").Using(StringComparison.Ordinal));
+        Assert.That(
+            result.Note!,
+            Contains.Substring("getComponentMeasures with metricKeys [\"coverage\"] on this file").Using(StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -2313,6 +2423,45 @@ public class ToolBehaviourTests
             result.Note,
             Contains.Substring("no line in this range is uncovered or partially covered").Using(StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// The path a coverage result reports is the component key less its whole project key: cut at
+    /// the first colon, a <c>group:artifact</c> project's file came back as
+    /// <c>jackrabbit-oak:oak-core/…</c>.
+    /// </summary>
+    [TestCase(MavenFile)]
+    [TestCase(MavenProject + ":" + MavenFile)]
+    public async Task FileCoverageReportsThePathPastAProjectKeyWithAColon(string component)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.SourceLinesWithCoverage);
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetFileCoverageAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            component,
+            projectKey: MavenProject,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, "key"), Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Component, Is.EqualTo(MavenProject + ":" + MavenFile));
+        Assert.That(result.Path, Is.EqualTo(MavenFile));
+    }
+
+    /// <summary>
+    /// A <c>sources/lines</c> answer for lines <paramref name="first"/> to <paramref name="last"/> with
+    /// no coverage fields, which is what a license header looks like inside a measured file.
+    /// </summary>
+    private static string LinesWithoutCoverage(int first, int last) =>
+        "{\"sources\":[" +
+        string.Join(
+            ",",
+            Enumerable.Range(first, last - first + 1).Select(line => string.Create(
+                System.Globalization.CultureInfo.InvariantCulture,
+                $"{{\"line\":{line},\"code\":\"<span>// line {line}</span>\"}}"))) +
+        "]}";
 
     [Test]
     public async Task ARangeWiderThanTheServerCapIsRefusedWithoutCallingTheApi()
@@ -2474,6 +2623,70 @@ public class ToolBehaviourTests
         Assert.That(RequestUrl.QueryValue(reread, "pullRequest"), Is.EqualTo("3735"));
         Assert.That(RequestUrl.QueryValue(reread, "branch"), Is.Null);
         Assert.That(result.AvailableTransitions, Is.EqualTo<string[]>(["reopen"]));
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// D38: SonarQube applied the transition and answered with the issue's new state, so a re-read
+    /// that fails afterwards - for want of an answer, or with any refusal, the token's own included -
+    /// leaves that answer standing. availableTransitions is absent rather than empty, and the note
+    /// says the transition was applied: reported as an error, it would invite a second transition,
+    /// which fails as illegal from the new state.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    [TestCase(ReadFailure.NotFound)]
+    [TestCase(ReadFailure.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden)]
+    public async Task ATransitionWhoseIssueCannotBeReadBackIsStillReportedAsApplied(ReadFailure failure)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.TransitionWithoutTransitions);
+        handler.Fallback = _ => ReadFailures.Answer(failure);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.TransitionIssueAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            IssueKey,
+            "accept",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(1 + ReadFailures.Attempts(failure)));
+        Assert.That(RequestUrl.Path(handler.Requests[^1].Uri), Is.EqualTo("/api/issues/search"));
+
+        Assert.That(result.Key, Is.EqualTo(IssueKey));
+        Assert.That(result.IssueStatus, Is.EqualTo("ACCEPTED"));
+        Assert.That(result.File, Is.EqualTo("src/Quartz/Core/QuartzScheduler.cs"));
+        Assert.That(result.AvailableTransitions, Is.Null);
+        Assert.That(result.Note, Contains.Substring("The transition was applied").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("call getIssue").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>The caller's cancellation is never absorbed, not even after a write that went through.</summary>
+    [Test]
+    public async Task CancellingTheReadBackAfterATransitionCancelsTheCall()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CurrentContext.CancellationToken);
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(ToolPayloads.TransitionWithoutTransitions);
+        handler.Enqueue(ReadFailures.Cancelling(cancellation));
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            IssueWriteTools.TransitionIssueAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                IssueKey,
+                "accept",
+                cancellationToken: cancellation.Token));
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(2));
     }
 
     [Test]
@@ -2664,6 +2877,97 @@ public class ToolBehaviourTests
         Assert.That(result.Status, Is.EqualTo("REVIEWED"));
         Assert.That(result.Resolution, Is.EqualTo("SAFE"));
         Assert.That(result.File, Is.EqualTo("src/Quartz.Examples.AspNetCore/appsettings.json"));
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// D38: <c>hotspots/change_status</c> answered 204, so the status is recorded whatever the
+    /// read-back says afterwards. A failed read-back reports the status and resolution as they were
+    /// requested, without the fields only the read-back carries, and says so - never an error, which
+    /// would invite a second call that appends its comment a second time.
+    /// </summary>
+    [TestCase(ReadFailure.ServiceUnavailable)]
+    [TestCase(ReadFailure.RateLimited)]
+    [TestCase(ReadFailure.TimedOut)]
+    [TestCase(ReadFailure.Unreachable)]
+    [TestCase(ReadFailure.NotFound)]
+    [TestCase(ReadFailure.Unauthorized)]
+    [TestCase(ReadFailure.Forbidden)]
+    public async Task AHotspotStatusThatCannotBeReadBackIsStillReportedAsRecorded(ReadFailure failure)
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Fallback = _ => ReadFailures.Answer(failure);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.SetHotspotStatusAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HotspotKey,
+            "reviewed",
+            "safe",
+            comment: "Placeholder value.",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(1 + ReadFailures.Attempts(failure)));
+        Assert.That(RequestUrl.Path(handler.Requests[^1].Uri), Is.EqualTo("/api/hotspots/show"));
+
+        Assert.That(result.Key, Is.EqualTo(HotspotKey));
+        Assert.That(result.Status, Is.EqualTo("REVIEWED"));
+        Assert.That(result.Resolution, Is.EqualTo("SAFE"));
+        Assert.That(result.Message, Is.Null);
+        Assert.That(result.File, Is.Null);
+        Assert.That(result.Line, Is.Null);
+        Assert.That(result.Url, Is.Null);
+        Assert.That(result.Note, Contains.Substring("recorded status REVIEWED with resolution SAFE").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring(ReadFailures.Reason(failure)).Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("call getHotspot").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>A status put back on the list carries no resolution, and the note does not invent one.</summary>
+    [Test]
+    public async Task AHotspotPutBackToReviewThatCannotBeReadBackIsReportedWithoutAResolution()
+    {
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Fallback = _ => ReadFailures.Answer(ReadFailure.NotFound);
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        var result = await IssueWriteTools.SetHotspotStatusAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            HotspotKey,
+            "TO_REVIEW",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Status, Is.EqualTo("TO_REVIEW"));
+        Assert.That(result.Resolution, Is.Null);
+        Assert.That(result.Note, Contains.Substring("recorded status TO_REVIEW,").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>The caller's cancellation is never absorbed, not even after a write that went through.</summary>
+    [Test]
+    public async Task CancellingTheReadBackAfterAHotspotStatusChangeCancelsTheCall()
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.CurrentContext.CancellationToken);
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueNoBody(HttpStatusCode.NoContent);
+        handler.Enqueue(ReadFailures.Cancelling(cancellation));
+
+        using var client = ToolTestHost.CreateClient(handler, new ManualTimeProvider());
+
+        _ = await Assert.CatchAsync<OperationCanceledException>(() =>
+            IssueWriteTools.SetHotspotStatusAsync(
+                client,
+                ToolTestHost.CreateOptions(),
+                HotspotKey,
+                "REVIEWED",
+                "SAFE",
+                cancellationToken: cancellation.Token));
+
+        Assert.That(handler.Requests, Has.Count.EqualTo(2));
     }
 
     [Test]
@@ -3331,6 +3635,331 @@ public class ToolBehaviourTests
         Assert.That(
             result.Facets.Select(facet => facet.GroupBy),
             Is.EqualTo<string[]>(["owaspTop10-2021", "cwe", "sonarsourceSecurity"]));
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // getDuplications
+    // ---------------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The live answer for a file whose one duplication has its copy in another file: the block's
+    /// <c>_ref</c> is joined to <c>files</c> and comes back as a path, and <c>from</c> plus
+    /// <c>size</c> becomes an inclusive range — 352 and 71 lines is 352–422 (C21).
+    /// </summary>
+    [Test]
+    public async Task DuplicationsJoinEachBlockToThePathOfItsFile()
+    {
+        using var handler = Stub("duplications-show.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Path(handler), Is.EqualTo("/api/duplications/show"));
+        Assert.That(Query(handler, "key"), Is.EqualTo(Project + ":src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs"));
+        Assert.That(Names(handler), Is.EqualTo<string[]>(["key"]));
+
+        Assert.That(result.Path, Is.EqualTo("src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs"));
+        Assert.That(result.Url, Contains.Substring("/code?id=" + Project + "&selected=").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Is.Null);
+
+        var duplication = result.Duplications.Single();
+
+        Assert.That(duplication.Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 352, To = 422 } }));
+        Assert.That(
+            duplication.Copies,
+            Is.EqualTo(new[] { new DuplicationCopy { Path = "src/Quartz/Impl/Triggers/DailyTimeIntervalTriggerImpl.cs", From = 421, To = 491 } }));
+        Assert.That(duplication.MoreCopies, Is.Null);
+    }
+
+    /// <summary>
+    /// What the result never carries: SonarQube's keys, uuids and project names stay on the wire side,
+    /// and a copy in the same project does not name it.
+    /// </summary>
+    [Test]
+    public async Task DuplicationsCarryPathsAndLinesAndNoKeysUuidsOrProjectNames()
+    {
+        using var handler = Stub("duplications-show.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Triggers/CalendarIntervalTriggerImpl.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var json = JsonSerializer.Serialize(result, ToolTestHost.SerializerOptions);
+
+        foreach (var absent in new[] { "\"key\"", "\"uuid\"", "\"_ref\"", "\"size\"", "\"projectName\"", "\"project\"", "\"component\"", "AYloOOpNDxkN1HbE4zJ0" })
+        {
+            Assert.That(json, !Contains.Substring(absent).Using(StringComparison.Ordinal));
+        }
+    }
+
+    /// <summary>
+    /// A file that repeats itself: every block of all three live duplications is in the file read, so
+    /// each lands in <c>blocks</c> — three of them in the second — and no duplication has a copy.
+    /// </summary>
+    [Test]
+    public async Task AFileThatRepeatsItselfHasItsBlocksAndNoCopies()
+    {
+        using var handler = Stub("duplications-show-same-file.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/Recurrence/RecurrenceRule.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Count, Is.EqualTo(3));
+        Assert.That(
+            result.Duplications.Select(duplication => duplication.Blocks.Select(block => $"{block.From}-{block.To}").ToArray()),
+            Is.EqualTo<string[][]>([["281-322", "646-687"], ["281-312", "467-499", "646-677"], ["465-499", "644-677"]]));
+        Assert.That(result.Duplications.SelectMany(duplication => duplication.Copies), Is.Empty);
+        Assert.That(result.Note, Is.Null);
+    }
+
+    /// <summary>
+    /// No duplication is SonarQube's answer about the file, and the note says so rather than leaving
+    /// an empty list to read as "not measured".
+    /// </summary>
+    [Test]
+    public async Task AFileWithNoDuplicationSaysSonarQubeReportsNone()
+    {
+        using var handler = Stub("duplications-show-none.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz/Impl/RAMJobStore.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications, Is.Empty);
+        Assert.That(result.Path, Is.EqualTo("src/Quartz/Impl/RAMJobStore.cs"));
+        Assert.That(result.Note, Contains.Substring("SonarQube reports no duplicated block in this file").Using(StringComparison.Ordinal));
+    }
+
+    [TestCase("feature/x", null, "branch", "feature/x")]
+    [TestCase(null, "4445", "pullRequest", "4445")]
+    public async Task DuplicationsAreReadInTheScopeTheCallNames(string? branch, string? pullRequest, string parameter, string value)
+    {
+        using var handler = Stub("duplications-show-none.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            FileKey,
+            branch: branch,
+            pullRequest: pullRequest,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(Query(handler, parameter), Is.EqualTo(value));
+        Assert.That(Names(handler), Is.EquivalentTo(new[] { "key", parameter }));
+        Assert.That(result.Url, Contains.Substring("&" + parameter + "=").Using(StringComparison.Ordinal));
+    }
+
+    [Test]
+    public async Task DuplicationsRefuseABranchAndAPullRequestTogetherBeforeAnyRequest()
+    {
+        using var handler = new StubHttpMessageHandler();
+        using var client = ToolTestHost.CreateClient(handler);
+
+        await Assert.ThrowsAsync<McpException>(() => MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            FileKey,
+            branch: "main",
+            pullRequest: "4445",
+            cancellationToken: TestContext.CurrentContext.CancellationToken));
+
+        Assert.That(handler.Requests, Is.Empty);
+    }
+
+    /// <summary>
+    /// The live pull-request shape: the copy is in a file the pull request did not change, and its
+    /// entry in <c>files</c> carries no project. It is the pull request's own project, so the path is
+    /// still the project-relative one and the copy names no project.
+    /// </summary>
+    [Test]
+    public async Task OnAPullRequestACopyInAnUnchangedFileHasItsPathAndNoProject()
+    {
+        using var handler = Stub("duplications-show-pullrequest.json");
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Quartz.Mcp/Impl/McpRecords.cs",
+            pullRequest: "4435",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        var duplication = result.Duplications.Single();
+
+        Assert.That(duplication.Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 105, To = 120 } }));
+        Assert.That(
+            duplication.Copies,
+            Is.EqualTo(new[] { new DuplicationCopy { Path = "src/Quartz.AspNetCore/AspNetCore/HttpApi/Util/ExceptionHandler.cs", From = 88, To = 103 } }));
+        Assert.That(result.Url, Contains.Substring("&pullRequest=4435").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A copy in another project names that project, and a project key with a colon in it — a
+    /// Maven-style <c>group:artifact</c> key, which SonarQube Cloud has — is stripped whole from the
+    /// path rather than at its first colon, also for a partner whose entry carries no project, as a
+    /// pull request sends one it did not change.
+    /// </summary>
+    [Test]
+    public async Task ACopyInAnotherProjectNamesItAndAColonInAProjectKeyStaysOutOfThePath()
+    {
+        const string Own = "org.example:widget";
+        const string Other = "org.example:gadget";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload(
+            files: [(Own, "src/main/java/A.java"), (Other, "src/main/java/B.java"), (Own, "src/main/java/C.java")],
+            duplications: [[(1, 10, 20), (2, 30, 20), (3, 50, 20)]],
+            withoutProject: new HashSet<int> { 3 }));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/main/java/A.java",
+            projectKey: Own,
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Path, Is.EqualTo("src/main/java/A.java"));
+        Assert.That(result.Duplications.Single().Blocks, Is.EqualTo(new[] { new DuplicatedBlock { From = 10, To = 29 } }));
+        Assert.That(
+            result.Duplications.Single().Copies,
+            Is.EqualTo(new[]
+            {
+                new DuplicationCopy { Path = "src/main/java/B.java", From = 30, To = 49, Project = Other },
+                new DuplicationCopy { Path = "src/main/java/C.java", From = 50, To = 69 },
+            }));
+    }
+
+    /// <summary>
+    /// At most a hundred copies in all, shared evenly: two duplications of eighty copies each list
+    /// fifty apiece and count the thirty they leave out, and the note adds them up.
+    /// </summary>
+    [Test]
+    public async Task CopiesAreSharedOutUpToTheCapAndTheRestCounted()
+    {
+        var files = new List<(string Project, string Path)> { (Project, "src/A.cs") };
+        files.AddRange(Enumerable.Range(1, 160).Select(index => (Project, $"src/Copy{index}.cs")));
+
+        var duplications = Enumerable.Range(0, 2)
+            .Select(group => (IReadOnlyList<(int File, int From, int Size)>)
+                [(1, (group * 100) + 1, 10), .. Enumerable.Range(2 + (group * 80), 80).Select(file => (file, 5, 10))])
+            .ToArray();
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload(files, duplications));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/A.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Select(duplication => duplication.Copies.Count), Is.EqualTo<int[]>([50, 50]));
+        Assert.That(result.Duplications.Select(duplication => duplication.MoreCopies), Is.EqualTo<int?[]>([30, 30]));
+        Assert.That(result.Duplications[1].Copies[0].Path, Is.EqualTo("src/Copy81.cs"));
+        Assert.That(result.Note, Contains.Substring("60 copies are not listed").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("at most 50").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Past the file's first 500 blocks, whole duplications are left out and counted, never thinned:
+    /// sixty duplications of ten blocks each list fifty.
+    /// </summary>
+    [Test]
+    public async Task DuplicationsPastTheBlockCapAreCountedRatherThanListed()
+    {
+        var duplications = Enumerable.Range(0, 60)
+            .Select(group => (IReadOnlyList<(int File, int From, int Size)>)
+                [.. Enumerable.Range(0, 10).Select(block => (1, (group * 1_000) + (block * 20) + 1, 10))])
+            .ToArray();
+
+        using var handler = new StubHttpMessageHandler();
+        handler.EnqueueJson(DuplicationsPayload([(Project, "src/Table.cs")], duplications));
+
+        using var client = ToolTestHost.CreateClient(handler);
+
+        var result = await MeasureReadTools.GetDuplicationsAsync(
+            client,
+            ToolTestHost.CreateOptions(),
+            "src/Table.cs",
+            cancellationToken: TestContext.CurrentContext.CancellationToken);
+
+        Assert.That(result.Duplications.Count, Is.EqualTo(50));
+        Assert.That(result.Duplications, Has.All.Matches<Duplication>(duplication => duplication!.Blocks.Count == 10));
+        Assert.That(result.Note, Contains.Substring("10 of the file's 60 duplications are not listed").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("first 500 blocks").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("duplicatedLines").Using(StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A <c>duplications/show</c> body: <paramref name="files"/> become <c>files</c> keyed "1", "2"…
+    /// in order, the first being the file read, and each block names its file by that 1-based index.
+    /// The files in <paramref name="withoutProject"/> carry no <c>project</c>, as a pull request
+    /// sends a file it did not change.
+    /// </summary>
+    internal static string DuplicationsPayload(
+        IReadOnlyList<(string Project, string Path)> files,
+        IReadOnlyList<IReadOnlyList<(int File, int From, int Size)>> duplications,
+        IReadOnlySet<int>? withoutProject = null)
+    {
+        var fileMap = new System.Text.Json.Nodes.JsonObject();
+
+        for (var index = 0; index < files.Count; index++)
+        {
+            var (project, path) = files[index];
+
+            fileMap[(index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)] =
+                withoutProject?.Contains(index + 1) == true
+                    ? new System.Text.Json.Nodes.JsonObject { ["key"] = project + ":" + path, ["name"] = path, ["pullRequest"] = "4435" }
+                    : new System.Text.Json.Nodes.JsonObject
+                    {
+                        ["key"] = project + ":" + path,
+                        ["name"] = path,
+                        ["uuid"] = "AYloOOpNDxkN1HbE4z" + index.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        ["project"] = project,
+                        ["projectUuid"] = "AYloNkLywDG_abJFLUp5",
+                        ["projectName"] = project,
+                    };
+        }
+
+        var groups = new System.Text.Json.Nodes.JsonArray();
+
+        foreach (var duplication in duplications)
+        {
+            var blocks = new System.Text.Json.Nodes.JsonArray();
+
+            foreach (var (file, from, size) in duplication)
+            {
+                blocks.Add(new System.Text.Json.Nodes.JsonObject
+                {
+                    ["from"] = from,
+                    ["size"] = size,
+                    ["_ref"] = file.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                });
+            }
+
+            groups.Add(new System.Text.Json.Nodes.JsonObject { ["blocks"] = blocks });
+        }
+
+        return new System.Text.Json.Nodes.JsonObject { ["duplications"] = groups, ["files"] = fileMap }.ToJsonString();
     }
 
     private static StubHttpMessageHandler Stub(string fixture)

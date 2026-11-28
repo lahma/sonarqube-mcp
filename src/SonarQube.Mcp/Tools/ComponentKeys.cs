@@ -112,8 +112,10 @@ internal static class ComponentKeys
     /// <remarks>
     /// The fallback is the substring after the first <c>:</c>, which is what a component key is made
     /// of. It is used when the sidecar is missing — a request that did not ask for it, or an endpoint
-    /// that does not send one — and it produces the right answer for every file component; only a
-    /// directory or project component, whose key has no path part, falls through to the key itself.
+    /// that does not send one — and it produces the right answer for every file component of a
+    /// project whose key has no colon of its own; only a directory or project component, whose key
+    /// has no path part, falls through to the key itself. A caller that knows the project uses
+    /// <see cref="PathIn"/>, which is right for a <c>group:artifact</c> project key too.
     /// </remarks>
     internal static string PathFor(string? componentKey, IReadOnlyDictionary<string, string> paths)
     {
@@ -134,6 +136,29 @@ internal static class ComponentKeys
         return separator >= 0 && separator + 1 < componentKey.Length
             ? componentKey[(separator + 1)..]
             : componentKey;
+    }
+
+    /// <summary>
+    /// Resolves a component key to a project-relative path when the key's project is known.
+    /// </summary>
+    /// <remarks>
+    /// A project key can itself contain <c>:</c> — a Maven-style <c>group:artifact</c> key such as
+    /// <c>org.apache.jackrabbit:jackrabbit-oak</c> is a SonarQube Cloud project — and then the first
+    /// colon of a component key is not where its path starts. With the project in hand the prefix is
+    /// removed exactly; without it this is <see cref="PathFor"/>'s fallback.
+    /// </remarks>
+    internal static string PathIn(string? componentKey, string? project)
+    {
+        if (!string.IsNullOrEmpty(componentKey)
+            && !string.IsNullOrEmpty(project)
+            && componentKey.Length > project.Length + 1
+            && componentKey.StartsWith(project, StringComparison.Ordinal)
+            && componentKey[project.Length] == ':')
+        {
+            return componentKey[(project.Length + 1)..];
+        }
+
+        return PathFor(componentKey, NoComponents);
     }
 
     /// <summary>An issue's page: the issue list filtered to it, with it open.</summary>

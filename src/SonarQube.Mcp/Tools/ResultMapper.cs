@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 using SonarQube.Mcp.Http;
 using SonarQube.Mcp.Http.Models;
@@ -844,6 +845,7 @@ internal static class ResultMapper
         var duplicated = new List<int>();
         var lines = new List<FileCoverageLine>();
         var measured = false;
+        var lastLine = 0;
 
         foreach (var line in response.Sources ?? [])
         {
@@ -851,6 +853,8 @@ internal static class ResultMapper
             {
                 continue;
             }
+
+            lastLine = Math.Max(lastLine, number);
 
             var hits = line.LineHits;
             var conditions = line.Conditions;
@@ -911,7 +915,7 @@ internal static class ResultMapper
         return new FileCoverageResult
         {
             Component = component,
-            Path = ComponentKeys.PathFor(component, ComponentKeys.NoComponents),
+            Path = ComponentKeys.PathIn(component, project),
             From = from,
             To = to,
             UncoveredLines = uncovered,
@@ -919,7 +923,138 @@ internal static class ResultMapper
             NewLines = newLines,
             DuplicatedLines = duplicated,
             Lines = lines,
-            Note = CoverageNote(measured, uncovered.Count == 0 && partial.Count == 0, onlyUncovered, from, to),
+            // sources/lines stops at the file's last line, so an answer that ends before `to` has
+            // reached the end of the file, and from 1 that is the whole of it. An answer that reaches
+            // `to` may have more file after it, which is all a file of exactly that length can say.
+            Note = CoverageNote(
+                measured,
+                wholeFile: from == 1 && lastLine < to,
+                uncovered.Count == 0 && partial.Count == 0,
+                onlyUncovered,
+                from,
+                to),
+            Url = ComponentKeys.ComponentUrl(baseUrl, project, component, scope),
+        };
+    }
+
+    /// <summary>
+    /// Joins a file's duplicated blocks to the files they are in (C21): each duplication becomes the
+    /// file read's own blocks and its copies elsewhere, every block a line range and every file a path.
+    /// </summary>
+    /// <remarks>
+    /// Two caps keep the result inline (D35, D37): the duplications holding the file's first
+    /// <see cref="ResultBudget.DuplicationBlocks"/> blocks are listed and the rest are counted, and at
+    /// most <see cref="ResultBudget.DuplicationCopies"/> copies are listed, shared evenly between the
+    /// duplications, each counting the rest of its own in <c>moreCopies</c>.
+    /// </remarks>
+    /// <param name="response">What SonarQube returned.</param>
+    /// <param name="component">The component key that was read.</param>
+    /// <param name="project">The project, for the deep link and for telling a copy's project apart.</param>
+    /// <param name="scope">The branch or pull request the call was scoped to.</param>
+    /// <param name="baseUrl">The configured origin, for the deep link.</param>
+    internal static DuplicationsResult Duplications(
+        DuplicationsShowResponseDto response,
+        string component,
+        string project,
+        AnalysisScope scope,
+        string baseUrl)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+
+        var files = response.Files ?? new Dictionary<string, DuplicationFileDto>();
+
+        // The file read is the entry carrying its key. SonarQube resolves the file by that key, so it
+        // comes back spelled the same.
+        var ownReference = files
+            .FirstOrDefault(file => string.Equals(file.Value.Key, component, StringComparison.Ordinal))
+            .Key;
+        var ownProject = ownReference is not null ? files[ownReference].Project ?? project : project;
+
+        var listed = new List<(List<DuplicatedBlock> Blocks, List<DuplicationCopy> Copies)>();
+        var duplications = 0;
+        var listedBlocks = 0;
+        var full = false;
+
+        foreach (var duplication in response.Duplications ?? [])
+        {
+            var blocks = new List<DuplicatedBlock>();
+            var copies = new List<DuplicationCopy>();
+
+            foreach (var block in duplication.Blocks ?? [])
+            {
+                if (block.From is not { } from || block.Ref is not { } reference)
+                {
+                    continue;
+                }
+
+                // A block is `size` lines from `from`, so its last line is one less than their sum.
+                var to = from + Math.Max(block.Size ?? 1, 1) - 1;
+
+                if (string.Equals(reference, ownReference, StringComparison.Ordinal))
+                {
+                    blocks.Add(new DuplicatedBlock { From = from, To = to });
+                }
+                else if (files.TryGetValue(reference, out var file))
+                {
+                    // On a pull request, a file the pull request did not change comes back with no
+                    // project at all; it is in the pull request's project, which is the file read's.
+                    copies.Add(new DuplicationCopy
+                    {
+                        Path = file.Key is null ? file.Name : ComponentKeys.PathIn(file.Key, file.Project ?? ownProject),
+                        From = from,
+                        To = to,
+                        Project = file.Project is not null && !string.Equals(file.Project, ownProject, StringComparison.Ordinal)
+                            ? file.Project
+                            : null,
+                    });
+                }
+            }
+
+            if (blocks.Count == 0 && copies.Count == 0)
+            {
+                continue;
+            }
+
+            duplications++;
+
+            // Whole duplications past the block cap are left out rather than thinned: a duplication
+            // listed without some of the file's own blocks would misstate what to edit. The first one
+            // is always listed.
+            full |= listed.Count > 0 && listedBlocks + blocks.Count > ResultBudget.DuplicationBlocks;
+
+            if (!full)
+            {
+                listed.Add((blocks, copies));
+                listedBlocks += blocks.Count;
+            }
+        }
+
+        var perDuplication = listed.Count == 0 ? 0 : Math.Max(1, ResultBudget.DuplicationCopies / listed.Count);
+        var copyBudget = ResultBudget.DuplicationCopies;
+        var unlistedCopies = 0;
+        var result = new List<Duplication>(listed.Count);
+
+        foreach (var (blocks, copies) in listed)
+        {
+            var take = Math.Min(copies.Count, Math.Min(perDuplication, copyBudget));
+            var more = copies.Count - take;
+
+            copyBudget -= take;
+            unlistedCopies += more;
+
+            result.Add(new Duplication
+            {
+                Blocks = blocks,
+                Copies = more == 0 ? copies : copies.GetRange(0, take),
+                MoreCopies = more > 0 ? more : null,
+            });
+        }
+
+        return new DuplicationsResult
+        {
+            Path = ComponentKeys.PathIn(component, ownProject),
+            Duplications = result,
+            Note = DuplicationsNote(duplications, result.Count, listedBlocks, unlistedCopies, perDuplication),
             Url = ComponentKeys.ComponentUrl(baseUrl, project, component, scope),
         };
     }
@@ -952,6 +1087,26 @@ internal static class ResultMapper
             Url = ComponentKeys.IssueUrl(baseUrl, issue?.Project, issue?.Key, default),
         };
     }
+
+    /// <summary>
+    /// Maps a transition SonarQube applied when the issue could not be read back for the transitions
+    /// that are legal next (D38): the new state the operation answered with, and no list.
+    /// </summary>
+    /// <param name="response">The operation's answer, which carries the issue's new state.</param>
+    /// <param name="reason">Why the read-back failed, from <see cref="FollowUpFailure.Describe"/>.</param>
+    /// <param name="baseUrl">The server base URL.</param>
+    internal static IssueTransitionResult TransitionNotReadBack(
+        IssueOperationResponseDto response,
+        string reason,
+        string baseUrl) =>
+        Transition(response, availableTransitions: null, baseUrl) with
+        {
+            AvailableTransitions = null,
+            Note = "The transition was applied: SonarQube answered with the issue's new state, which this result " +
+                   "reports. The transitions legal from that state could not be read back (" + reason + "), so " +
+                   "availableTransitions is absent, not empty. Do not apply the transition again; call getIssue for " +
+                   "what is legal next.",
+        };
 
     /// <summary>Maps the result of an assignment.</summary>
     internal static IssueAssignResult Assign(IssueOperationResponseDto response, string baseUrl)
@@ -1009,6 +1164,31 @@ internal static class ResultMapper
             Url = ComponentKeys.HotspotUrl(baseUrl, response.Project?.Key, response.Key, default),
         };
     }
+
+    /// <summary>
+    /// Maps a status change SonarQube recorded when the hotspot could not be read back (D38): the
+    /// status and resolution that were requested, and nothing only the read-back knows — not even the
+    /// link, which needs the hotspot's project.
+    /// </summary>
+    /// <param name="hotspotKey">The hotspot.</param>
+    /// <param name="status">The status that was set.</param>
+    /// <param name="resolution">The resolution that was set, if any.</param>
+    /// <param name="reason">Why the read-back failed, from <see cref="FollowUpFailure.Describe"/>.</param>
+    internal static HotspotStatusResult HotspotStatusNotReadBack(
+        string hotspotKey,
+        string status,
+        string? resolution,
+        string reason) => new()
+        {
+            Key = hotspotKey,
+            Status = status,
+            Resolution = resolution,
+            Note = "SonarQube Cloud recorded status " + status +
+                   (resolution is null ? "," : " with resolution " + resolution + ",") +
+                   " but the hotspot could not be read back afterwards (" + reason + "), so this reports the status " +
+                   "as it was requested, without the hotspot's message, file, line and link. Setting it again changes " +
+                   "nothing but would append any comment a second time; call getHotspot to read it.",
+        };
 
     // -----------------------------------------------------------------------------------------
     // Shared helpers
@@ -1448,13 +1628,18 @@ internal static class ResultMapper
     /// <param name="scope">The scope waited on.</param>
     /// <param name="gate">The quality gate, read once the analysis succeeded.</param>
     /// <param name="baseUrl">The server base URL.</param>
+    /// <param name="gateUnread">
+    /// Why the gate of a successful analysis could not be read, from <see cref="FollowUpFailure.Describe"/>,
+    /// or <see langword="null"/> when it was read or was not to be.
+    /// </param>
     internal static AnalysisWaitResult WaitedAnalysis(
         AnalysisWaitOutcome outcome,
         string commit,
         string project,
         AnalysisScope scope,
         QualityGateResult? gate,
-        string baseUrl)
+        string baseUrl,
+        string? gateUnread = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);
 
@@ -1475,7 +1660,7 @@ internal static class ResultMapper
             PendingTasks = last.Pending.Count,
             LastTask = lastTask,
             QualityGate = gate,
-            Note = WaitNote(outcome.State, last, lastTask, commit, scope, gate, waitedSeconds),
+            Note = WaitNote(outcome.State, last, lastTask, commit, scope, gate, gateUnread, waitedSeconds),
             Url = ComponentKeys.ProjectUrl(baseUrl, project, scope),
         };
     }
@@ -1488,6 +1673,7 @@ internal static class ResultMapper
         string commit,
         AnalysisScope scope,
         QualityGateResult? gate,
+        string? gateUnread,
         int waitedSeconds)
     {
         var name = ScopeOf(scope);
@@ -1502,8 +1688,13 @@ internal static class ResultMapper
                       " scanner warning(s); the CI log has their text."
                     : string.Empty;
 
+                var verdict = gateUnread is null
+                    ? " The gate is " + (gate?.Status ?? "NONE") + "."
+                    : " Its quality gate could not be read (" + gateUnread + "), so qualityGate is absent; " +
+                      "getQualityGateStatus reads it, and the wait need not be repeated.";
+
                 return "SonarQube has finished analysing " + commit + " on " + name + ", so the quality gate, issues " +
-                       "and measures now describe that commit. The gate is " + (gate?.Status ?? "NONE") + "." + warnings;
+                       "and measures now describe that commit." + verdict + warnings;
             }
 
             case AnalysisWait.Failed:
@@ -1722,18 +1913,28 @@ internal static class ResultMapper
     /// apart.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// A file with no coverage data and a range where every line is covered both answer with an empty
     /// <c>uncoveredLines</c> and an empty <c>partiallyCoveredLines</c>, and they mean opposite things.
     /// The unmeasured case has always said so; the clean case used to say nothing, leaving the caller
     /// to infer success from an absence — which is the inference this whole tool exists to prevent.
     /// So it is stated outright.
+    /// </para>
+    /// <para>
+    /// A range with no coverage data is a fact about the file only when the range is the whole file.
+    /// Inside a measured file, the lines without executable code — a license header, imports,
+    /// declarations — carry no coverage data either, so the top sixty lines of a file with seventeen
+    /// uncovered lines further down read exactly like a file nobody measured. Such a range is reported
+    /// as itself, with the call that answers for the whole file.
+    /// </para>
     /// </remarks>
     /// <param name="measured">Whether any line in the range carried coverage data at all.</param>
+    /// <param name="wholeFile">Whether the range started at line 1 and the file ended inside it.</param>
     /// <param name="clean">Whether the range was measured and nothing in it is uncovered or partial.</param>
     /// <param name="onlyUncovered">Whether <c>lines</c> was filtered.</param>
     /// <param name="from">First line read.</param>
     /// <param name="to">Last line read.</param>
-    private static string CoverageNote(bool measured, bool clean, bool onlyUncovered, int from, int to)
+    private static string CoverageNote(bool measured, bool wholeFile, bool clean, bool onlyUncovered, int from, int to)
     {
         const string CoveredLinesNote =
             "lines gives the hit and branch counts of every covered or branching line; a line in neither lines " +
@@ -1741,12 +1942,20 @@ internal static class ResultMapper
 
         var range = string.Create(CultureInfo.InvariantCulture, $"Lines {from}–{to} were read. ");
 
-        if (!measured)
+        if (!measured && wholeFile)
         {
             return range +
                 "SonarQube has no coverage data for this file, so uncoveredLines being empty does not mean the " +
                 "file is covered — it means coverage was never measured. Check that the analysis publishes a " +
                 "coverage report, or read the project's coverage metric with getComponentMeasures.";
+        }
+
+        if (!measured)
+        {
+            return range +
+                "No line in this range has coverage data, which is what a range with no executable line looks " +
+                "like: a license header, imports, declarations. It does not say whether the file is measured; " +
+                "getComponentMeasures with metricKeys [\"coverage\"] on this file does.";
         }
 
         if (clean)
@@ -1763,5 +1972,43 @@ internal static class ResultMapper
             ? range + "lines gives the branch counts of the uncovered and partially covered lines that branch; " +
               "pass onlyUncovered=false for the hit counts of covered lines too."
             : range + CoveredLinesNote;
+    }
+
+    /// <summary>
+    /// Says that an empty list is SonarQube's answer rather than a gap, and what the two caps left out.
+    /// </summary>
+    /// <param name="duplications">How many duplications SonarQube sent.</param>
+    /// <param name="listed">How many the result lists.</param>
+    /// <param name="listedBlocks">How many of the file's own blocks those hold.</param>
+    /// <param name="unlistedCopies">How many copies the listed duplications leave out, in all.</param>
+    /// <param name="perDuplication">The most copies one duplication lists.</param>
+    private static string? DuplicationsNote(
+        int duplications, int listed, int listedBlocks, int unlistedCopies, int perDuplication)
+    {
+        if (duplications == 0)
+        {
+            return "SonarQube reports no duplicated block in this file. It answers the same for a directory or a " +
+                "project, which have no blocks of their own.";
+        }
+
+        var note = new StringBuilder();
+
+        if (listed < duplications)
+        {
+            note.Append(CultureInfo.InvariantCulture,
+                $"{duplications - listed} of the file's {duplications} duplications are not listed: the list stops " +
+                $"after the ones holding its first {listedBlocks} blocks. getFileCoverage's duplicatedLines has " +
+                $"every duplicated line. ");
+        }
+
+        if (unlistedCopies > 0)
+        {
+            note.Append(CultureInfo.InvariantCulture,
+                $"{unlistedCopies} copies are not listed: a duplication lists at most {perDuplication}, and " +
+                $"moreCopies counts the rest of its own. Every copy has the same code, so the listed ones are " +
+                $"enough to see what repeats.");
+        }
+
+        return note.Length == 0 ? null : note.ToString().TrimEnd();
     }
 }

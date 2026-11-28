@@ -36,7 +36,6 @@ namespace SonarQube.Mcp.Cli;
 /// </remarks>
 internal static class StatusCommand
 {
-    /// <summary>Runs against the real environment and the real API.</summary>
     /// <summary>
     /// Says whether a token is configured and <b>which variable supplied it</b> — never any part of
     /// the value itself.
@@ -50,6 +49,7 @@ internal static class StatusCommand
     private static string DescribeToken(SonarQubeMcpOptions options) =>
         options.TokenVariable is { } variable ? "set, from " + variable : "not set";
 
+    /// <summary>Runs against the real environment and the real API.</summary>
     internal static Task<int> RunAsync(SonarQubeMcpOptions options, CancellationToken cancellationToken = default) =>
         RunAsync(options, Console.Out, client: null, cancellationToken);
 
@@ -83,11 +83,16 @@ internal static class StatusCommand
         output.WriteLine($"  Read-only mode:    {(options.ReadOnly ? "on - the five write tools are not registered" : "off")}");
         output.WriteLine($"  Skill over MCP:    {(options.ServeSkills ? "on - serves " + ServedSkill.Uri : "off - SONARQUBE_MCP_SKILLS turns it off")}");
 
-        if (options.RejectedBaseUrl is { } rejected)
+        // Each of these has already fallen back, so the lines above show what is used instead; these
+        // are the only place the value the user actually set is still visible (D12).
+        if (options.RejectedValues.Count > 0)
         {
             output.WriteLine();
-            output.WriteLine($"  SONARQUBE_URL was set to '{rejected}', which is not an https URL on a SonarQube Cloud");
-            output.WriteLine($"  host ({string.Join(", ", SonarQubeMcpOptions.AllowedHosts)}); it was ignored.");
+
+            foreach (var rejected in options.RejectedValues)
+            {
+                output.WriteLine($"  {rejected.Message}");
+            }
         }
 
         output.WriteLine();
