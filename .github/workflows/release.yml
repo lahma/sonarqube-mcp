@@ -1,4 +1,4 @@
-# Hand-written by design (AGENTS.md hard rule 2): the [GitHubActions] generator that produces
+# Hand-written by design (AGENTS.md hard rule 3): the [GitHubActions] generator that produces
 # build.yml has no matrix support, and a release needs one job per runtime identifier.
 #
 # Every leg runs `fallout SmokeTest`, which depends on PublishAot - so each leg builds its own

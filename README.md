@@ -607,7 +607,7 @@ stderr; MCP clients usually surface it in a server log pane.
   host the allowlist never approved.
 - **No telemetry, no analytics, no update check.** The server talks to exactly one host, the one
   above, and only when a tool is called.
-- **The supply chain is three runtime packages**, all from Microsoft or the official MCP
+- **The supply chain is four runtime packages**, all from Microsoft or the official MCP
   organisation, centrally pinned in `Directory.Packages.props` with transitive pinning on, and the
   MCP SDK pinned to an exact version. Adding one requires a recorded decision in
   [the package budget](build/AGENTS.md#package-budget). Builds are deterministic and SourceLink-enabled, so a release binary can
