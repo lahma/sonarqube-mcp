@@ -20,7 +20,7 @@ itself.
 | Before you change… | Read | Records |
 |---|---|---|
 | startup, the DI wiring, the JSON options, an environment variable, a CLI mode or the project file | [`src/SonarQube.Mcp/AGENTS.md`](src/SonarQube.Mcp/AGENTS.md) | D1–D3, D6–D10, D12–D15, D23, D31 |
-| a request, a retry, a timeout or a wire DTO, or anything that relies on what SonarQube's API answers | [`src/SonarQube.Mcp/Http/AGENTS.md`](src/SonarQube.Mcp/Http/AGENTS.md) | D4, D5, D16, D24; the *API gotchas*, C1–C22 |
+| a request, a retry, a timeout or a wire DTO, or anything that relies on what SonarQube's API answers | [`src/SonarQube.Mcp/Http/AGENTS.md`](src/SonarQube.Mcp/Http/AGENTS.md) | D4, D5, D16, D24; the *API gotchas*, C1–C23 |
 | a tool, its arguments, its description, its result or its errors, or the server instructions | [`src/SonarQube.Mcp/Tools/AGENTS.md`](src/SonarQube.Mcp/Tools/AGENTS.md) | the *Tool table*, *Adding a tool*; D18–D22, D25–D30, D33, D35–D38 |
 | the shipped skill, how the server serves it, or the Claude Code plugin | [`.claude/rules/skill-and-plugin.md`](.claude/rules/skill-and-plugin.md) | D34 |
 | a test or a fixture, or when a test that guards a rule fails | [`tests/SonarQube.Mcp.Tests/AGENTS.md`](tests/SonarQube.Mcp.Tests/AGENTS.md) | D11 |

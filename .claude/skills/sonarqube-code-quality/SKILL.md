@@ -131,10 +131,12 @@ migrated one is an issue tagged `former-hotspot`, found with `searchIssues`
 (`tags="former-hotspot"`) and reviewed with `transitionIssue` — `accept` where a hotspot would have
 been marked SAFE — while `searchHotspots` lists only those not moved yet. **A security sweep reads
 both**; neither list alone is the project's security findings, and an empty one proves nothing.
+A migrated hotspot keeps its key, so a key `getHotspot` no longer finds is read with `getIssue`.
 Either way they are security decisions, and the decision is a human's.
 
 1. `searchHotspots` with `status="TO_REVIEW"` — the ones nobody has looked at — and `searchIssues`
-   with `tags="former-hotspot"` for the ones already moved.
+   with `tags="former-hotspot"` for the ones already moved. It lists the open ones;
+   name `ACCEPTED` and `FIXED` in `issueStatuses` to see those already reviewed.
 2. `getHotspot` — the risk description, what an attacker could do, how to make it safe, and
    `canChangeStatus`, which is `false` when this token may not record a review.
 3. **Read the code in the checkout** and decide.
@@ -190,7 +192,9 @@ The checkout is free and instant; every tool here is a network round trip.
 - **404.** The project key, the branch or the pull request does not exist under that name.
   `listProjects`, `listBranches` and `listPullRequests` say what does. From `getFileCoverage` a 404
   can also mean the token lacks *See Source Code* on that project — SonarQube answers 404 rather
-  than 403 there. On a pull request, reading a file the change did not touch is a 404 too.
+  than 403 there. On a pull request, reading a file the change did not touch is a 404 too. From
+  `getHotspot` or `setHotspotStatus` it can mean the hotspot is an issue now: `getIssue` reads it
+  under the same key.
 - **"only the first 10000 results".** Do not page; narrow. Add `component`, `rules`,
   `impactSeverities` or `createdInLast` and start again from page one.
 - **400 on a transition.** The transition is not legal from the issue's current state. Call

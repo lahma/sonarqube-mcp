@@ -503,11 +503,15 @@ internal static class ResultMapper
     /// Attached to an empty hotspot search. SonarQube Cloud deprecated hotspots on 16 June 2026 and moves
     /// them into issues tagged <c>former-hotspot</c>, and one project can hold both forms, so an empty
     /// answer here can mean the project's hotspots have all moved - which, without this note, reads as
-    /// a project with no security findings at all.
+    /// a project with no security findings at all. It names the reviewed statuses because this search
+    /// defaults to every hotspot and <c>searchIssues</c> to the open ones: a reviewed hotspot comes back
+    /// as <c>ACCEPTED</c> or <c>FIXED</c>, which that default leaves out.
     /// </summary>
     internal const string HotspotMigrationNote =
         "No hotspots matched. SonarQube Cloud is migrating security hotspots into issues tagged " +
-        "former-hotspot; searchIssues with tags=former-hotspot lists the ones already moved.";
+        "former-hotspot, each under the same key: searchIssues with tags=former-hotspot and the same branch or " +
+        "pullRequest lists the ones already moved. It leaves out reviewed ones unless issueStatuses names " +
+        "ACCEPTED and FIXED.";
 
     /// <summary>Maps one security hotspot in full, converting the rule's three explanations from HTML.</summary>
     internal static HotspotDetail Hotspot(HotspotShowResponseDto response, string baseUrl)

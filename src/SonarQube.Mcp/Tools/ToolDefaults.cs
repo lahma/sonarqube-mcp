@@ -580,7 +580,7 @@ internal static class ToolDefaults
         {
             throw new McpException(
                 "hotspotKey is required: it is the `key` searchHotspots reports for a security hotspot. " +
-                "Hotspots and issues have separate keys — an issue key will not resolve here.");
+                "A hotspot already migrated into an issue keeps its key, but is read with getIssue.");
         }
 
         return hotspotKey.Trim();

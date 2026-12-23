@@ -234,10 +234,10 @@ internal sealed class IssueReadTools
                     $"No issue with key '{key}' is visible to this server. An issue key belongs to one " +
                     "analysis scope, and the lookup only honours that scope when the project is named " +
                     "with it: to read an issue raised on a branch or a pull request, pass projectKey " +
-                    "together with the same branch or pullRequest the searchIssues call used. A security " +
-                    "hotspot key looks identical to an issue key but is not one — read it with getHotspot. " +
-                    "Otherwise the issue has been closed and purged; searchIssues, scoped the same way, " +
-                    "reports the keys that are still live.");
+                    "together with the same branch or pullRequest the searchIssues call used. The key of a " +
+                    "security hotspot that has not been migrated into an issue looks the same — read it with " +
+                    "getHotspot. Otherwise the issue has been closed and purged; searchIssues, scoped the " +
+                    "same way, reports the keys that are still live.");
             }
 
             return ResultMapper.Detail(
@@ -392,7 +392,7 @@ internal sealed class IssueReadTools
     public static async Task<HotspotDetail> GetHotspotAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
-        [Description(ParameterDescriptions.HotspotKey + " Hotspots and issues have separate keys.")]
+        [Description(ParameterDescriptions.HotspotKey + " One already migrated into an issue is read with getIssue, under the same key.")]
         string hotspotKey,
         CancellationToken cancellationToken = default)
     {

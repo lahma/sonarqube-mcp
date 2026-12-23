@@ -221,7 +221,8 @@ internal sealed class IssueWriteTools
         "organization — read the hotspot with getHotspot first, and check its canChangeStatus, which is false " +
         "when the account may not do this. ACKNOWLEDGED is not accepted on SonarQube Cloud. Setting the same " +
         "status twice changes nothing, but a comment is appended every time. A hotspot SonarQube Cloud has " +
-        "already migrated into an issue (tag former-hotspot) is reviewed with transitionIssue instead.")]
+        "already migrated into an issue (tag former-hotspot) keeps its key and is reviewed with " +
+        "transitionIssue instead.")]
     public static async Task<HotspotStatusResult> SetHotspotStatusAsync(
         SonarApiClient client,
         SonarQubeMcpOptions options,
