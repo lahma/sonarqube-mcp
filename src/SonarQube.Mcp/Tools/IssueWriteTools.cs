@@ -11,19 +11,19 @@ using SonarQube.Mcp.Tools.Models;
 namespace SonarQube.Mcp.Tools;
 
 /// <summary>
-/// The four tools that change something: triaging an issue, assigning it, commenting on it, and
-/// recording a security hotspot's review.
+/// The five tools that change something: triaging an issue, assigning it, commenting on it, doing
+/// those three to many issues at once, and recording a security hotspot's review.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The annotations are the load-bearing part of this file. <c>Destructive</c> defaults to
-/// <see langword="true"/> in the SDK, so all four say <c>false</c> explicitly — none of them deletes
+/// <see langword="true"/> in the SDK, so all five say <c>false</c> explicitly — none of them deletes
 /// anything, and every one of them is either reversible or additive. Getting that wrong makes a
 /// client prompt for confirmation before every comment, which teaches a user to click through the
 /// prompts that would have mattered.
 /// </para>
 /// <para>
-/// <c>transitionIssue</c> is the one judgement call. It is <b>not destructive</b>: every transition
+/// <c>transitionIssue</c> is the closest judgement call. It is <b>not destructive</b>: every transition
 /// exposed here is reversible (<c>reopen</c> undoes <c>resolve</c>, <c>falsepositive</c>,
 /// <c>wontfix</c> and <c>accept</c>; <c>unconfirm</c> undoes <c>confirm</c>), nothing is deleted, and
 /// SonarQube records each change in the issue's changelog with the actor and timestamp. The real
@@ -37,11 +37,12 @@ namespace SonarQube.Mcp.Tools;
 /// <para>
 /// <c>setHotspotStatus</c> is idempotent because it names a target state rather than a transition;
 /// <c>assignIssue</c> is idempotent for the same reason. <c>addIssueComment</c> is not: two calls
-/// make two comments.
+/// make two comments. <c>bulkUpdateIssues</c> is not either, because it names a transition and appends
+/// its optional comment to every issue on every call.
 /// </para>
 /// <para>
 /// Registration of this whole class is skipped when <c>SONARQUBE_MCP_READ_ONLY</c> is set, so in
-/// read-only mode these four tools are absent from <c>tools/list</c> rather than failing when called.
+/// read-only mode these five tools are absent from <c>tools/list</c> rather than failing when called.
 /// </para>
 /// </remarks>
 [McpServerToolType]
