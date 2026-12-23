@@ -166,8 +166,8 @@ Anonymous, from `quartznet_quartznet` like the first table, for `getDuplications
 
 ## Corrections to the implementation design found while capturing
 
-These were found against the pre-implementation design document (since folded into `AGENTS.md`,
-whose *API gotchas* section records them as C6–C11).
+These were found against the pre-implementation design document (since folded into
+`src/SonarQube.Mcp/Http/AGENTS.md`, whose *API gotchas* section records them as C6–C11).
 
 - **`listMetrics` was designed to send an invalid `f`.** The design specified
   `api/metrics/search?ps=500&f=name,description,domain,type,hidden`. `type` is **not** an accepted

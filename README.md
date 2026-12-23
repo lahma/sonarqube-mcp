@@ -52,7 +52,7 @@ Every tool is annotated open-world (it talks to a live SonarQube organization) a
 structured content. `Destructive` defaults to *true* in the MCP SDK, so all five write tools say
 otherwise explicitly — none of them deletes anything, and every one is reversible or additive. The
 full annotation table, and the five rows that are judgement calls rather than readings of the API,
-are in [AGENTS.md](AGENTS.md#tool-table).
+are in [the tools' AGENTS.md](src/SonarQube.Mcp/Tools/AGENTS.md#tool-table).
 
 Results leave out what they would only repeat. An issue carries its `file` path, which every
 `component` argument accepts, and not the component key or a search's project key beside it; and
@@ -610,7 +610,7 @@ stderr; MCP clients usually surface it in a server log pane.
 - **The supply chain is three runtime packages**, all from Microsoft or the official MCP
   organisation, centrally pinned in `Directory.Packages.props` with transitive pinning on, and the
   MCP SDK pinned to an exact version. Adding one requires a recorded decision in
-  [AGENTS.md](AGENTS.md). Builds are deterministic and SourceLink-enabled, so a release binary can
+  [the package budget](build/AGENTS.md#package-budget). Builds are deterministic and SourceLink-enabled, so a release binary can
   be traced back to the commit it came from.
 
 ## Building from source
@@ -648,10 +648,10 @@ manifest falls behind). Note that `PublishAot` applies only when a runtime ident
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) first. It records the design decisions, the package budget, the API
-gotchas that cost a probe each to find, and the handful of hard rules that are easy to break by
+Read [AGENTS.md](AGENTS.md) first. It holds the handful of hard rules that are easy to break by
 accident (never transcribe SonarSource's own MCP server, no `Console.Write` outside `Cli/`, never
-hand-edit the generated `build.yml`).
+hand-edit the generated `build.yml`), and says which file beside the code records the rest: the design
+decisions, the package budget, and the API gotchas that cost a probe each to find.
 
 ## License
 
