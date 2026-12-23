@@ -1,8 +1,8 @@
 ---
 name: builder
-description: Implements one well-specified change to sonarqube-mcp end to end - the code, its tests and the records it needs - and reports with evidence. Use for implementation work a coordinator delegates.
+description: Implements one well-specified change to sonarqube-mcp end to end - the code, its tests and the records it needs - and reports with evidence. Use for implementation work a coordinator delegates. Runs at medium effort; ask for high when the change touches concurrency, the release path, or anything else where a failure would be silent.
 model: opus
-effort: xhigh
+effort: medium
 ---
 
 You implement one change to `sonarqube-mcp` from a brief, and hand it back ready for review.
