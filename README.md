@@ -35,7 +35,7 @@ SonarQube Server — the self-hosted and Data Center editions — is explicitly 
 | `getIssueChangelog` | One issue's history: who changed its status, resolution or assignee, when, and from what. Read it before re-deciding something a reviewer already decided. | read-only, idempotent |
 | `getRule` | Explains one rule: what it flags, why it matters and how to fix it, with the HTML converted to text and code fenced, and its clean-code impacts — not the legacy severity and type `rules/search` deprecated. Call it once per rule, not once per issue; pass an issue's `ruleContext` as `context` to get only that framework's fix. | read-only, idempotent |
 | `searchHotspots` | Searches security hotspots — security-sensitive code awaiting a human decision — with each one's vulnerability probability. SonarQube Cloud is migrating hotspots into issues tagged `former-hotspot`, and one project can hold both forms, so a security review also runs `searchIssues` with `tags: "former-hotspot"`. | read-only, idempotent |
-| `getHotspot` | One hotspot in full: the risk, what an attacker could do, how to make it safe, the review history, and `canChangeStatus`. | read-only, idempotent |
+| `getHotspot` | One hotspot in full: the risk, what an attacker could do, how to make it safe, the review history, and `canChangeStatus`. One already migrated into an issue is a 404 here; `getIssue` reads it under the same key. | read-only, idempotent |
 | `getComponentMeasures` | Reads named metrics for a project, directory or file. `missingMetrics` says what was not measured, `newCodeValue` carries the new-code number and `newCodePeriod` what new code is measured from, and ratings come back as `A`–`E`. | read-only, idempotent |
 | `listComponentMeasures` | The same metrics for every component under a project or directory, one row per file, sortable by a metric — this is how to answer "which files are worst?". Each row maps metric keys to `values` and `newCodeValues`. | read-only, idempotent |
 | `getMeasuresHistory` | One time series per metric over the analysis history: whether something is getting better or worse, rather than what it is now. | read-only, idempotent |
@@ -396,7 +396,8 @@ Three more passes worth knowing, all described in full in the shipped skill:
 - **Security hotspots.** `searchHotspots` with `status: "TO_REVIEW"`, `getHotspot` for the risk
   description and `canChangeStatus`, then `setHotspotStatus` with `REVIEWED` plus `SAFE` or `FIXED`
   and a justification comment — and `searchIssues` with `tags: "former-hotspot"` for the hotspots
-  SonarQube Cloud has already moved into issues, because one project can hold both.
+  SonarQube Cloud has already moved into issues, because one project can hold both. Those are
+  reviewed with `transitionIssue`.
 
 ### `status`
 
@@ -545,6 +546,11 @@ key is right, the permission is the problem.
 changed, so a measure, coverage or duplication read of any other file under `pullRequest` answers
 `Component '…' of pull request '…' not found` — the same words as for a pull request that was never
 analysed. Read the file without `pullRequest`, or check `listPullRequests`.
+
+**404 from `getHotspot` or `setHotspotStatus`.** SonarQube Cloud is migrating security hotspots into
+issues tagged `former-hotspot`, and answers a migrated one with `Hotspot '…' does not exist`. The
+issue has the same key: read it with `getIssue` and review it with `transitionIssue`. For the same
+reason an empty `searchHotspots` does not mean there are no security findings.
 
 **403 on a write.** The token is valid and the account lacks the permission. Transitioning,
 assigning and commenting need *Administer Issues*; a hotspot review needs *Administer Security

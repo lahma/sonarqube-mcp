@@ -1018,8 +1018,9 @@ public class ToolBehaviourTests
     }
 
     /// <summary>
-    /// A hotspot key has the same shape as an issue key and resolves to nothing here, so the message
-    /// has to name the tool that does read it. Without that the model retries getIssue.
+    /// The key of a hotspot that has not been migrated has the shape of an issue key and resolves to
+    /// nothing here (C23), so the message has to name the tool that does read it. Without that the
+    /// model retries getIssue.
     /// </summary>
     [Test]
     public async Task AnIssueKeyThatMatchesNothingPointsAtGetHotspotAsWellAsSearchIssues()
@@ -3599,7 +3600,9 @@ public class ToolBehaviourTests
 
     /// <summary>
     /// Once SonarQube Cloud has migrated a project's hotspots into former-hotspot issues, this endpoint
-    /// answers with nothing, which must not read as "no security findings".
+    /// answers with nothing, which must not read as "no security findings". This search defaults to
+    /// every hotspot and searchIssues to the open issues, so the note also says how to reach the
+    /// reviewed ones.
     /// </summary>
     [Test]
     public async Task AnEmptyHotspotSearchPointsAtTheMigratedIssues()
@@ -3615,6 +3618,7 @@ public class ToolBehaviourTests
 
         Assert.That(result.Hotspots, Is.Empty);
         Assert.That(result.Note, Contains.Substring("tags=former-hotspot").Using(StringComparison.Ordinal));
+        Assert.That(result.Note, Contains.Substring("issueStatuses names ACCEPTED and FIXED").Using(StringComparison.Ordinal));
     }
 
     [Test]

@@ -405,6 +405,44 @@ public sealed class ToolErrorMappingTests : IDisposable
         Assert.That(exception.Message, !Contains.Substring(OutsideThePullRequest).Using(StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// SonarQube Cloud migrates a hotspot into an issue with the same key and then answers for the
+    /// hotspot as for a key that never existed (C23). The message names the call that finds it, and
+    /// not the project key and the branch, which neither tool takes.
+    /// </summary>
+    [TestCase("getHotspot")]
+    [TestCase("setHotspotStatus")]
+    public async Task ANotFoundHotspotPointsAtTheIssueItWasMigratedInto(string tool)
+    {
+        const string HotspotKey = "AZvu8ZyfNsnCVHe5poFs";
+
+        using var handler = new StubHttpMessageHandler();
+        handler.Enqueue(
+            HttpStatusCode.NotFound,
+            $$"""{"errors":[{"msg":"Hotspot '{{HotspotKey}}' does not exist"}]}""");
+
+        using var client = ToolTestHost.CreateClient(handler);
+        var options = ToolTestHost.CreateOptions();
+        var cancellationToken = TestContext.CurrentContext.CancellationToken;
+
+        Func<Task> call = tool switch
+        {
+            "getHotspot" => () => IssueReadTools.GetHotspotAsync(client, options, HotspotKey, cancellationToken),
+            _ => () => IssueWriteTools.SetHotspotStatusAsync(
+                client, options, HotspotKey, "REVIEWED", "SAFE", cancellationToken: cancellationToken),
+        };
+
+        var exception = await Assert.ThrowsAsync<McpException>(() => call());
+
+        Assert.That(exception!.Message, Contains.Substring($"Hotspot '{HotspotKey}' does not exist").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring($"looked for hotspot {HotspotKey}").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("call getIssue with the same key").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, Contains.Substring("transitionIssue").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring("confirm it with listProjects").Using(StringComparison.Ordinal));
+        Assert.That(exception.Message, !Contains.Substring("listBranches").Using(StringComparison.Ordinal));
+        Assert.That(handler.Requests, Has.Count.EqualTo(1));
+    }
+
     // ---------------------------------------------------------------------------------------
     // 429, 5xx, 3xx and the long tail
     // ---------------------------------------------------------------------------------------

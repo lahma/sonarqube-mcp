@@ -93,6 +93,10 @@ Captured anonymously, no `Authorization` header, same CRLF → LF normalisation 
 **`quartznet` is still the default.** Only these three rows come from `apache`, and nothing in the
 code cares — the fixtures are response bodies, and the project key inside them is data.
 
+**The three hotspot fixtures cannot be captured again from `quartznet_quartznet`**: its hotspots were
+migrated into issues in December 2026, so the search is empty and `hotspots/show` is a 404 (C23). A new
+capture needs a project that still has hotspots.
+
 **`hotspots/change_status` has no fixture.** It answers `204` with no body, so there is nothing to
 store; a test that needs it enqueues a bodiless 204, which is precisely what the wire carries.
 

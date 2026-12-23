@@ -59,6 +59,9 @@ internal static class ToolErrors
     /// <summary>The tool whose 400 is usually a transition that is not legal from the current state.</summary>
     private const string TransitionTool = "transitionIssue";
 
+    /// <summary>The two tools that address a hotspot by key, whose 404 can mean a migrated hotspot (C23).</summary>
+    private static readonly string[] HotspotKeyTools = ["getHotspot", "setHotspotStatus"];
+
     /// <summary>SonarQube's own words when a request asks past the 10,000-result window.</summary>
     private const string ResultCapMarker = "only the first 10000 results";
 
@@ -424,6 +427,11 @@ internal static class ToolErrors
             return sources.ToString();
         }
 
+        if (HotspotKeyTools.Contains(context.Tool, StringComparer.Ordinal))
+        {
+            return HotspotNotFound(detail, context);
+        }
+
         var message = new StringBuilder("SonarQube Cloud has no such resource (404).");
         Append(message, detail);
         AppendOutsideThePullRequest(message, context);
@@ -433,6 +441,33 @@ internal static class ToolErrors
             .Append(". The project key is the `id` in a sonarcloud.io project URL, not the repository name — ")
             .Append("confirm it with listProjects. A branch or pull request that has never been analysed is ")
             .Append("also a 404; listBranches and listPullRequests say which ones exist.");
+
+        AppendAnonymousWarning(message);
+
+        return message.ToString();
+    }
+
+    /// <summary>
+    /// A hotspot key SonarQube does not know, which can be a hotspot that was migrated into an issue
+    /// under the same key (C23).
+    /// </summary>
+    /// <remarks>
+    /// SonarQube answers a migrated hotspot in the words of a key that never existed. The ordinary 404
+    /// would send the caller to check a project key and a branch, neither of which these calls take,
+    /// while the finding is one <c>getIssue</c> away.
+    /// </remarks>
+    private static string HotspotNotFound(string? detail, ToolCallContext context)
+    {
+        var message = new StringBuilder("SonarQube Cloud has no such hotspot (404).");
+        Append(message, detail);
+
+        message
+            .Append("\nThis call looked for ").Append(context.EntityKey)
+            .Append(". SonarQube Cloud is migrating security hotspots into issues tagged former-hotspot, and a ")
+            .Append("migrated hotspot keeps its key: call getIssue with the same key, and with the projectKey ")
+            .Append("and the branch or pullRequest it was found on. transitionIssue, not setHotspotStatus, then ")
+            .Append("records its review. If getIssue does not find it either, the finding is gone or the key is ")
+            .Append("wrong; searchHotspots, and searchIssues with tags=former-hotspot, report the live keys.");
 
         AppendAnonymousWarning(message);
 

@@ -85,17 +85,28 @@ the `C` numbers.
   `active_severities` parameters, which this server never sends. `type` still arrives when `f` does not
   ask for it. `getRule` reports `impacts` and neither legacy field, which are D22's rejected vocabulary.
 - **Security hotspots are deprecated** (16 June 2026: "replaced by security issues (software quality) and
-  vulnerabilities (type)"). SonarQube Cloud migrates them into issues tagged `former-hotspot`, mapping
-  TO_REVIEW to open, ACKNOWLEDGED to confirmed, FIXED to fixed and SAFE to accepted. On 2026-11-28 one
-  project could hold both forms: `apache_fineract` had 24 hotspots beside 36 migrated issues, `apache_hop` 7
-  beside 16, and `quartznet_quartznet` five `TO_REVIEW` hotspots and no migrated issue. On 2026-12-23
-  `hotspots/search` answered an empty `200` for those three and for 17 more public projects, while 13 of the
-  20 had `former-hotspot` issues (67, 34 and 5 in the three). The endpoints are dropped 180 days after
-  `hotspots/*` starts answering with nothing (Sonar Community, "Moving Security Hotspots to Security
-  Issues", PM replies of 3 April and 6 July 2026). Counted from these two probes, that is not before 27 May
-  2027. The three hotspot tools stay until then. A security sweep still reads both forms, which the
-  `searchHotspots` description, `ServerInstructions` and the skill say, and an empty `searchHotspots` result
-  carries a note rather than reading as "no security findings".
+  vulnerabilities (type)"), **and still in use.** SonarQube Cloud migrates them into issues tagged
+  `former-hotspot`, mapping TO_REVIEW to open, ACKNOWLEDGED to confirmed, FIXED to fixed and SAFE to
+  accepted, and the migration is not finished. On 2026-12-23, of 100 public projects in 66 organizations (the
+  ones that public links to sonarcloud.io name), 64 had migrated issues and 12, in 8 organizations, still had
+  hotspots: `vaadin_web-components` 2 beside 23 migrated issues, `metamask-extension` 45 and no migrated
+  issue. Some of the 12 had been analysed that day, some of the hotspots were `TO_REVIEW`, and in the eight
+  projects checked none existed as an issue, so `searchHotspots` is the only way to them. The endpoints are
+  dropped 180 days after `hotspots/*` starts answering with nothing (Sonar Community, "Moving Security
+  Hotspots to Security Issues", PM replies of 3 April and 6 July 2026), a phase that has not begun while any
+  organization still gets an answer. An empty answer for a few migrated projects does not show that it has:
+  sample many organizations. The three hotspot tools stay until then. A security sweep reads both forms,
+  which the `searchHotspots` description, `ServerInstructions` and the skill say, and an empty
+  `searchHotspots` result carries a note rather than reading as "no security findings".
+- **C23. A migrated hotspot keeps its key, and `hotspots/show` no longer knows it** (verified 2026-12-23).
+  Four keys on record as hotspots before the migration, the two in `hotspots-search-page.json` and one each
+  from public links into `LuxoriaSoft_Luxoria` and `grauzonee_juntoFE`, are now the keys of `former-hotspot`
+  issues, one of them with its review comment. `hotspots/show` answers a migrated key with
+  `404 Hotspot '…' does not exist`, exactly as it answers a key that never existed; it did so for one
+  `former-hotspot` issue in each of 20 projects. The other way round, `issues/search` finds nothing under the
+  key of a hotspot that has not been migrated. The 404 of `getHotspot` and `setHotspotStatus` therefore names
+  `getIssue`. Not verified, because it takes a token and a write: that `hotspots/change_status` answers a
+  migrated key with a 404 too.
 - **C19. A main-branch Compute Engine task names its branch.** `ce/component` sent `branch: "main"` with
   `branchType: "LONG"` for `quartznet_quartznet`'s main-branch analysis and `branch: "master"` for
   `apache_creadur-rat`'s (verified 2026-11-28), while the endpoint's published response example carries
