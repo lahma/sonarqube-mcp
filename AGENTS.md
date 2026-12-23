@@ -49,8 +49,9 @@ area, with its reason, and for a fact the date and how it was verified.
 3. **Do not hand-edit `.github/workflows/build.yml` or `.github/workflows/publish.yml`.** Both are
    generated from the two `[LfGitHubActions]` attributes in `build/Build.CI.GitHubActions.cs`, and the
    next build overwrites the edit. Change the attribute, run any local build, and commit the YAML it
-   regenerates. `.github/workflows/release.yml` is hand-written, because the generator has no matrix
-   support, and is edited directly.
+   regenerates. `.claude/settings.json` denies Claude Code's edit tools on both files.
+   `.github/workflows/release.yml` is hand-written, because the generator has no matrix support, and is
+   edited directly.
 4. **No `Console.Write*` outside `src/SonarQube.Mcp/Cli/`.** In server mode stdout is the MCP protocol
    channel, and a stray write corrupts the JSON-RPC stream. Logging goes to stderr. Only the CLI modes
    (`status`, `version`, `help`), which never speak the protocol, write to stdout. `NoStdoutWritesTest`
